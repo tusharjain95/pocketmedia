@@ -121,6 +121,8 @@ class MediaHttpServer(
                     .put("RememberIndexing", false).put("RememberSorting", false)
                     .put("CustomPrefs", JSONObject())
             )
+            lp == "/library/virtualfolders" -> json(Status.OK, JSONArray())
+            segs[0] == "mediasegments" || segs[0] in EMPTY_LISTS -> json(Status.OK, dto.result(emptyList(), 0, 0))
             segs[0] == "users" -> users(segs, q, s)
             segs[0] == "items" -> itemRoutes(segs, q, s)
             (segs[0] == "videos" || segs[0] == "audio") && segs.size >= 3 -> {
@@ -150,6 +152,14 @@ class MediaHttpServer(
 
     private fun itemRoutes(segs: List<String>, q: Map<String, String>, s: IHTTPSession): Response {
         if (segs.size < 2) return notFound()
+        when (segs[1]) {
+            "suggestions" -> return json(Status.OK, dto.result(emptyList(), 0, 0))
+            "filters", "filters2" -> return json(
+                Status.OK,
+                JSONObject().put("Genres", JSONArray()).put("Tags", JSONArray())
+                    .put("OfficialRatings", JSONArray()).put("Years", JSONArray())
+            )
+        }
         val id = Ids.clean(segs[1])
         if (segs.size == 2) {
             val lib = prefs.folders.firstOrNull { dto.libId(it) == id }
@@ -456,5 +466,7 @@ class MediaHttpServer(
     companion object {
         private const val TAG = "MediaHttpServer"
         private const val JSON = "application/json; charset=utf-8"
+        /** Browse endpoints we do not implement: answer "nothing here" instead of 404 so clients carry on. */
+        private val EMPTY_LISTS = setOf("genres", "studios", "persons", "artists", "musicgenres", "playlists", "collections")
     }
 }
