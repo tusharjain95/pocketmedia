@@ -207,7 +207,21 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         return JSONObject().put("Items", arr).put("TotalRecordCount", total).put("StartIndex", start)
     }
 
-    private fun streams(i: MediaDb.Item): JSONArray = try { JSONArray(i.streams) } catch (e: Exception) { JSONArray() }
+    private fun streams(i: MediaDb.Item): JSONArray {
+        val arr = try { JSONArray(i.streams) } catch (e: Exception) { JSONArray() }
+        // Streams are stored at scan time; fill every field the Jellyfin SDK requires so rows
+        // indexed by older versions still deserialize.
+        for (n in 0 until arr.length()) {
+            val s = arr.optJSONObject(n) ?: continue
+            if (!s.has("Index")) s.put("Index", n)
+            for (k in listOf("IsInterlaced", "IsDefault", "IsForced", "IsHearingImpaired", "IsOriginal",
+                "IsExternal", "IsTextSubtitleStream", "SupportsExternalStream")) {
+                if (!s.has(k)) s.put(k, false)
+            }
+            if (!s.has("Type")) s.put("Type", "Video")
+        }
+        return arr
+    }
 
     private fun iso(ms: Long): String {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
