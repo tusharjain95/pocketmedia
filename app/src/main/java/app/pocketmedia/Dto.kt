@@ -183,6 +183,8 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         .put("RequiresClosing", false)
         .put("RequiresLooping", false)
         .put("SupportsProbing", false)
+        .put("IgnoreDts", false)
+        .put("TranscodingSubProtocol", "http")
         .put("ReadAtNativeFramerate", false)
         .put("IgnoreDns", false)
         .put("IgnoreIndex", false)
