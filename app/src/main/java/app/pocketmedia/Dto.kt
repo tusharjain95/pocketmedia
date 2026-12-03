@@ -187,6 +187,6 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
 
     companion object {
         /** Reported version; clients gate features on it. Bump if a client demands newer. */
-        const val FAKE_VERSION = "10.9.11"
+        const val FAKE_VERSION = "10.11.4"
     }
 }

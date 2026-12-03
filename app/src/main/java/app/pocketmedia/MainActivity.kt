@@ -112,6 +112,14 @@ class MainActivity : Activity() {
             setOnClickListener { pickFolder() }
         })
 
+        root.addView(TextView(this).apply {
+            text = "Android blocks choosing Download, the root of internal storage and Android/. " +
+                "Pick or create a subfolder (e.g. Movies) and put your media there. " +
+                "USB drives and SD cards can be chosen at their root."
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+
         scanView = TextView(this).apply { setPadding(0, dp(8), 0, dp(8)) }
         root.addView(scanView)
 
