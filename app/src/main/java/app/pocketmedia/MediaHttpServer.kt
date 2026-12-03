@@ -61,6 +61,7 @@ class MediaHttpServer(
             note("EXCEPTION on ${session.uri}: $e")
             json(Status.INTERNAL_ERROR, JSONObject().put("error", e.message ?: "error"))
         }
+        addCors(session, resp)
         if (!session.uri.startsWith("/debug")) {
             val qs = session.queryParameterString
                 ?.replace(Regex("(?i)(api_key|apikey)=[^&]*"), "\$1=***")
@@ -71,6 +72,20 @@ class MediaHttpServer(
                 "${System.currentTimeMillis() - t0}ms ua=$ua")
         }
         return resp
+    }
+
+    /** CORS so web clients (jellyfin-web on TVs and browsers) on another origin can talk to us. */
+    private fun addCors(session: IHTTPSession, resp: Response) {
+        resp.addHeader("Access-Control-Allow-Origin", "*")
+        resp.addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, HEAD, OPTIONS")
+        val asked = session.headers["access-control-request-headers"]
+        resp.addHeader(
+            "Access-Control-Allow-Headers",
+            asked ?: "Authorization, Content-Type, Range, Accept, X-Emby-Authorization, X-Emby-Token, X-MediaBrowser-Token, X-Application"
+        )
+        resp.addHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Type")
+        resp.addHeader("Access-Control-Allow-Private-Network", "true")
+        resp.addHeader("Access-Control-Max-Age", "86400")
     }
 
     // ---------------------------------------------------------------- routing
@@ -91,6 +106,7 @@ class MediaHttpServer(
             "/debug/log" -> return text(reqLog.joinToString("\n").ifEmpty { "(no requests yet)" })
             "/system/ping" -> return json(Status.OK, "\"Jellyfin Server\"")
             "/system/info/public" -> return json(Status.OK, dto.publicInfo(NetUtil.localIp(), prefs.port))
+            "/branding/css", "/branding/css.css" -> return NanoHTTPD.newFixedLengthResponse(Status.OK, "text/css", "")
             "/branding/configuration" ->
                 return json(Status.OK, JSONObject().put("LoginDisclaimer", "").put("CustomCss", "").put("SplashscreenEnabled", false))
             "/quickconnect/enabled" -> return json(Status.OK, "false")
