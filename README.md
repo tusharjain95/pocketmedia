@@ -20,7 +20,7 @@ Built to run on old, spare Android phones and tablets (Android 5.0+): no transco
 
 ## Install
 
-1. Download `PocketMedia-<version>.apk` from the [Releases](../../releases) page (or the `PocketMedia-debug-apk` artifact of a CI run).
+1. Download `PocketMedia.apk` from the [latest release](../../releases/latest). Every push to `main` publishes a new signed release automatically, and each one installs over the previous as an update.
 2. On the Android device, allow installing from your browser/file manager, open the APK.
 3. Open PocketMedia and add a folder: **Add folder** for USB/SD/picker folders, or **Add internal folder** for Download or all of internal storage (grants "All files access" first).
 4. Tap **Start server**, then tap **Allow running in background** so the OS doesn't kill it.
@@ -46,41 +46,31 @@ Or just open the folder in Android Studio.
 
 ## GitHub Actions
 
-| Workflow | Trigger | Result |
-|---|---|---|
-| `build.yml` | push to `main`, pull requests | runs unit tests, uploads the debug APK as an artifact |
-| `release.yml` | tag `v*` (e.g. `v0.1.0`) | builds the release APK and attaches it to a GitHub Release |
+`.github/workflows/build.yml`:
+
+- **Push to `main`**: runs unit tests, builds a signed release APK and publishes it as a GitHub Release (`v0.1.<run number>`, also marked "latest"). Assets: `PocketMedia-<version>.apk` and a stable-name `PocketMedia.apk`, so `https://github.com/<you>/pocketmedia/releases/latest/download/PocketMedia.apk` always points at the newest build.
+- **Pull requests**: tests and build only, nothing is published.
+
+The version code is the CI run number, so each release is newer than the last and Android installs it as an update.
+
+### Signing
+
+Updates only work when every APK is signed with the same key. The repo ships a **non-secret sideload key** (`signing/pocketmedia-sideload.jks`) so this works out of the box. Anyone can read it, so treat these APKs as convenience builds for your own devices.
+
+To sign with a private key instead, add these repository secrets (Settings -> Secrets and variables -> Actions):
+
+```bash
+keytool -genkeypair -v -keystore release.jks -alias pocketmedia -keyalg RSA -keysize 2048 -validity 36500
+base64 -w0 release.jks   # paste as KEYSTORE_BASE64
+```
+
+`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Switching keys later means uninstalling once and reinstalling, because Android rejects updates signed with a different key. Back up the private key.
 
 ### Publish to GitHub
 
 ```bash
-git init -b main
-git add .
-git commit -m "Initial commit"
+git init -b main && git add . && git commit -m "Initial commit"
 gh repo create pocketmedia --public --source=. --push
-```
-
-### Signing (optional but recommended)
-
-Without secrets, release APKs are signed with the debug key: installable, but each fork gets a different signature and updates across keys fail. To sign with your own key:
-
-```bash
-keytool -genkeypair -v -keystore release.jks -alias pocketmedia \
-  -keyalg RSA -keysize 2048 -validity 10000
-base64 -w0 release.jks > release.jks.b64
-```
-
-Add these repository secrets (Settings -> Secrets and variables -> Actions):
-
-- `KEYSTORE_BASE64`: contents of `release.jks.b64`
-- `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`
-
-Back up `release.jks`; losing it means users must reinstall. It is git-ignored.
-
-### Cutting a release
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0
 ```
 
 ## Architecture

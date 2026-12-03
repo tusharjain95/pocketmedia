@@ -3,7 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val keystorePath: String? = System.getenv("KEYSTORE_FILE")
+val envKeystore: String? = System.getenv("KEYSTORE_FILE")
+// Stable key committed to the repo so every CI build is signed identically and installs as an update.
+// It is NOT secret. To use a private key instead, set the KEYSTORE_* secrets (see README).
+val sideloadKeystore = rootProject.file("signing/pocketmedia-sideload.jks")
 
 android {
     namespace = "app.pocketmedia"
@@ -18,13 +21,19 @@ android {
     }
 
     signingConfigs {
-        // Only created in CI when a keystore is supplied (see README -> Signing).
-        if (!keystorePath.isNullOrEmpty()) {
+        if (!envKeystore.isNullOrEmpty()) {
             create("release") {
-                storeFile = file(requireNotNull(keystorePath))
+                storeFile = file(requireNotNull(envKeystore))
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        } else if (sideloadKeystore.exists()) {
+            create("release") {
+                storeFile = sideloadKeystore
+                storePassword = "pocketmedia"
+                keyAlias = "pocketmedia"
+                keyPassword = "pocketmedia"
             }
         }
     }
@@ -35,8 +44,8 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Shrinking is off: the APK is small already and it avoids untested R8 surprises.
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Falls back to the debug key so an unsigned fork still produces an installable APK.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")

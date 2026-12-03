@@ -1,5 +1,7 @@
-name: Build
+name: Build and release
 
+# Every push to main: run tests, build a signed release APK and publish it as a GitHub Release.
+# Pull requests: tests and build only, nothing is published.
 on:
   push:
     branches: [main]
@@ -8,10 +10,10 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -25,17 +27,41 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Installs the pinned Gradle itself, so no committed wrapper jar is required.
-      # If you later commit ./gradlew, you can switch the run step to use it.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Unit tests and debug APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      # Optional: override the committed sideload key with your own private key (see README).
+      - name: Decode signing keystore (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
 
-      - uses: actions/upload-artifact@v4
+      - name: Test and build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          VERSION="0.1.${GITHUB_RUN_NUMBER}"
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease \
+            -PversionName="$VERSION" -PversionCode="$GITHUB_RUN_NUMBER"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/PocketMedia-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk dist/PocketMedia.apk
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: PocketMedia-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: PocketMedia ${{ env.VERSION }}
+          generate_release_notes: true
+          make_latest: true
+          files: dist/*.apk

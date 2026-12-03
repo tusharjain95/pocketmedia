@@ -10,4 +10,5 @@
 app/build/
 *.jks
 *.keystore
+!signing/pocketmedia-sideload.jks
 keystore.properties
