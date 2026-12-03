@@ -9,7 +9,9 @@ Built to run on old, spare Android phones and tablets (Android 5.0+): no transco
 ## Features
 
 - Foreground service with an embedded HTTP server (NanoHTTPD), HTTP Range support for seeking
-- Folders picked with Android's file picker (Storage Access Framework): works for internal storage, SD card and USB/OTG drives, no broad storage permission needed
+- Folders picked with Android's file picker (Storage Access Framework): USB/OTG drives, SD cards and most folders, no broad permission needed
+- Optional "All files access" mode with an in-app folder browser, for folders the system picker refuses (Download, internal storage root)
+- Built-in web player at `http://<device-ip>:8096`: sign in, browse, play in the browser (whatever the browser can decode)
 - Incremental library scan with codec/duration detection via the platform `MediaExtractor`
 - Jellyfin API subset: server info, login, libraries, item listing, playback info, direct streaming, thumbnails
 - Jellyfin LAN auto-discovery (UDP 7359), so the server appears in the client's discovered list
@@ -20,7 +22,7 @@ Built to run on old, spare Android phones and tablets (Android 5.0+): no transco
 
 1. Download `PocketMedia-<version>.apk` from the [Releases](../../releases) page (or the `PocketMedia-debug-apk` artifact of a CI run).
 2. On the Android device, allow installing from your browser/file manager, open the APK.
-3. Open PocketMedia, tap **Add folder** and pick a folder or a USB drive root.
+3. Open PocketMedia and add a folder: **Add folder** for USB/SD/picker folders, or **Add internal folder** for Download or all of internal storage (grants "All files access" first).
 4. Tap **Start server**, then tap **Allow running in background** so the OS doesn't kill it.
 5. In a Jellyfin client on the same network, pick the server from the discovered list, or enter the shown address (default port `8096`). Default login: user `user`, empty password. Change it under **Server settings**.
 
@@ -99,7 +101,8 @@ Request path for playback: client -> `/Items/{id}/PlaybackInfo` -> `/Videos/{id}
 
 - **Untested against real clients.** Findroid, the official Jellyfin Android app, Infuse and Swiftfin each have quirks; expect fixes in `Dto`/`MediaHttpServer`.
 - Movies and music only: no TV series/season grouping, no metadata scraping, no posters beyond a video frame or embedded cover art.
-- No transcoding, no HLS: unsupported codecs will not play. No subtitle serving yet.
+- No transcoding, no HLS: unsupported codecs will not play (browsers in particular reject many MKV/HEVC/AC3 files). No subtitle serving yet.
+- "All files access" is a restricted permission on Google Play; fine for sideloading and F-Droid.
 - Plain HTTP, no TLS. Keep it on a trusted LAN; set a password if others share the network.
 - USB filesystem support (exFAT/NTFS) depends on the device's Android version.
 - Some manufacturers aggressively kill background apps; use the battery-exemption button and the vendor's "protected apps" setting.

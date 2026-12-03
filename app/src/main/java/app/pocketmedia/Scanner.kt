@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -55,16 +56,74 @@ object Storage {
     }
 }
 
-/** Walks SAF trees with raw DocumentsContract queries (much faster than DocumentFile). */
+/**
+ * Indexes media from two kinds of folders:
+ *  - SAF trees (content://...): USB/OTG, SD cards, user-picked folders. Walked with raw DocumentsContract queries.
+ *  - Plain paths (file://...): added through "All files access" for Download or all internal storage.
+ */
 class Scanner(private val ctx: Context, private val db: MediaDb, private val prefs: Prefs) {
 
     fun scanAll() {
         val folders = prefs.folders
-        folders.forEach { scanTree(it) }
+        folders.forEach {
+            if (it.uri.startsWith("file:")) scanFiles(it) else scanSaf(it)
+        }
         db.deleteLibsNotIn(folders.map { Ids.md5(it.uri) })
     }
 
-    private fun scanTree(folder: Prefs.Folder) {
+    /** Adds or refreshes one file in the index; unchanged files (same size + mtime) are not re-probed. */
+    private fun index(
+        lib: String, uri: Uri, name: String, type: MediaTypes.Info, size: Long, modified: Long,
+        existing: Map<String, Pair<Long, Long>>, seen: MutableSet<String>,
+    ) {
+        val itemId = Ids.md5(uri.toString())
+        seen.add(itemId)
+        ScanState.found++
+
+        val old = existing[itemId]
+        if (old != null && old.first == size && old.second == modified) return
+
+        val info = Prober.probe(ctx, uri)
+        db.upsert(
+            MediaDb.Item(
+                id = itemId, lib = lib, uri = uri.toString(), name = name,
+                title = MediaTypes.titleOf(name), container = MediaTypes.extension(name),
+                mime = type.mime, kind = type.kind, size = size,
+                durationMs = info?.durationMs ?: 0L, width = info?.width ?: 0,
+                height = info?.height ?: 0, streams = (info?.streams ?: org.json.JSONArray()).toString(),
+                modified = modified,
+            )
+        )
+    }
+
+    private fun scanFiles(folder: Prefs.Folder) {
+        val root = File(Uri.parse(folder.uri).path ?: return)
+        // Unreadable root (permission revoked, volume gone): keep the old index instead of wiping it.
+        if (!root.isDirectory || root.listFiles() == null) return
+
+        val lib = Ids.md5(folder.uri)
+        val existing = db.existing(lib)
+        val seen = HashSet<String>()
+        val stack = java.util.ArrayDeque<File>()
+        stack.push(root)
+        while (stack.isNotEmpty()) {
+            val dir = stack.pop()
+            val children = dir.listFiles() ?: continue
+            for (f in children) {
+                val name = f.name
+                if (name.startsWith(".")) continue
+                if (f.isDirectory) {
+                    stack.push(f)
+                    continue
+                }
+                val type = MediaTypes.forFileName(name) ?: continue
+                index(lib, Uri.fromFile(f), name, type, f.length(), f.lastModified(), existing, seen)
+            }
+        }
+        db.deleteMissing(lib, seen)
+    }
+
+    private fun scanSaf(folder: Prefs.Folder) {
         val tree = Uri.parse(folder.uri)
         val lib = Ids.md5(folder.uri)
         val existing = db.existing(lib)
@@ -108,24 +167,7 @@ class Scanner(private val ctx: Context, private val db: MediaDb, private val pre
                     val size = if (c.isNull(3)) 0L else c.getLong(3)
                     val modified = if (c.isNull(4)) 0L else c.getLong(4)
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    val itemId = Ids.md5(uri.toString())
-                    seen.add(itemId)
-                    ScanState.found++
-
-                    val old = existing[itemId]
-                    if (old != null && old.first == size && old.second == modified) continue
-
-                    val info = Prober.probe(ctx, uri)
-                    db.upsert(
-                        MediaDb.Item(
-                            id = itemId, lib = lib, uri = uri.toString(), name = name,
-                            title = MediaTypes.titleOf(name), container = MediaTypes.extension(name),
-                            mime = type.mime, kind = type.kind, size = size,
-                            durationMs = info?.durationMs ?: 0L, width = info?.width ?: 0,
-                            height = info?.height ?: 0, streams = (info?.streams ?: org.json.JSONArray()).toString(),
-                            modified = modified,
-                        )
-                    )
+                    index(lib, uri, name, type, size, modified, existing, seen)
                 }
             }
         }

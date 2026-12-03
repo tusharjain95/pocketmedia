@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.text.TextUtils
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
@@ -14,6 +13,7 @@ import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -339,22 +339,18 @@ class MediaHttpServer(
 
     // ---------------------------------------------------------------- web page
 
+    private val webPage: ByteArray? by lazy {
+        try { ctx.assets.open("web/index.html").use { it.readBytes() } } catch (e: IOException) { null }
+    }
+
+    /** Built-in browser UI: sign in, browse libraries, play in an HTML5 player. */
     private fun webHome(): Response {
-        val ip = NetUtil.localIp()
-        val sb = StringBuilder()
-        sb.append("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>")
-        sb.append("<title>").append(TextUtils.htmlEncode(prefs.serverName)).append("</title>")
-        sb.append("<style>body{font-family:sans-serif;max-width:640px;margin:2em auto;padding:0 1em}code{background:#eee;padding:2px 5px}</style></head><body>")
-        sb.append("<h1>").append(TextUtils.htmlEncode(prefs.serverName)).append("</h1>")
-        sb.append("<p>PocketMedia is running. Open a Jellyfin client and add this server:</p>")
-        sb.append("<p><code>http://").append(ip ?: "this-device").append(':').append(prefs.port).append("</code></p>")
-        sb.append("<h2>Libraries</h2><ul>")
-        for (f in prefs.folders) {
-            sb.append("<li>").append(TextUtils.htmlEncode(f.name)).append(" &mdash; ")
-                .append(db.count(dto.libId(f))).append(" items</li>")
-        }
-        sb.append("</ul></body></html>")
-        return NanoHTTPD.newFixedLengthResponse(Status.OK, "text/html; charset=utf-8", sb.toString())
+        val html = webPage ?: return text("Web UI missing from this build")
+        val r = NanoHTTPD.newFixedLengthResponse(
+            Status.OK, "text/html; charset=utf-8", ByteArrayInputStream(html), html.size.toLong()
+        )
+        r.addHeader("Cache-Control", "no-cache")
+        return r
     }
 
     // ---------------------------------------------------------------- helpers

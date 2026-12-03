@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketMedia</title>
+<style>
+  :root { color-scheme: dark; --bg:#101114; --card:#1b1d22; --fg:#e8e9ec; --dim:#9aa0aa; --acc:#00a4dc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; background:var(--card); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  button, input { font:inherit; color:inherit; }
+  button { background:var(--acc); border:0; border-radius:6px; padding:8px 14px; cursor:pointer; color:#fff; }
+  button.ghost { background:transparent; border:1px solid #3a3d45; color:var(--fg); }
+  button.tab.on { background:var(--acc); color:#fff; }
+  input { background:#0b0c0e; border:1px solid #3a3d45; border-radius:6px; padding:9px 10px; width:100%; }
+  #login { max-width:340px; margin:12vh auto; padding:20px; background:var(--card); border-radius:10px; }
+  #login label { display:block; margin:12px 0 4px; color:var(--dim); font-size:13px; }
+  #login button { width:100%; margin-top:18px; }
+  #err { color:#ff7b7b; margin-top:10px; min-height:1.2em; font-size:14px; }
+  #bar { display:flex; flex-wrap:wrap; gap:8px; padding:12px 16px; align-items:center; }
+  #bar input { max-width:260px; margin-left:auto; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:14px; padding:0 16px 16px; }
+  .card { background:var(--card); border-radius:8px; overflow:hidden; cursor:pointer; }
+  .card:hover { outline:2px solid var(--acc); }
+  .thumb { aspect-ratio:16/9; background:#0b0c0e; display:flex; align-items:center; justify-content:center; font-size:34px; color:#444; }
+  .thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .meta { padding:8px 10px; }
+  .meta b { display:block; font-weight:600; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta span { color:var(--dim); font-size:12px; }
+  #more { display:block; margin:0 auto 24px; }
+  #empty { padding:30px 16px; color:var(--dim); }
+  #player { position:fixed; inset:0; background:rgba(0,0,0,.92); z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:12px; }
+  #player[hidden], [hidden] { display:none !important; }
+  #stage video { max-width:96vw; max-height:78vh; background:#000; }
+  #stage audio { width:min(90vw,600px); }
+  #ptitle { margin:10px 0 4px; font-weight:600; text-align:center; }
+  #pmsg { color:#ffb86b; font-size:14px; text-align:center; max-width:600px; min-height:1.2em; }
+  #pact { display:flex; gap:10px; margin-top:8px; }
+  #pact a { color:var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="sname">PocketMedia</h1>
+  <button class="ghost" id="logout" hidden>Sign out</button>
+</header>
+
+<form id="login" hidden>
+  <h2 style="margin:0 0 4px">Sign in</h2>
+  <label for="user">Username</label>
+  <input id="user" autocomplete="username">
+  <label for="pw">Password</label>
+  <input id="pw" type="password" autocomplete="current-password">
+  <button type="submit">Sign in</button>
+  <div id="err"></div>
+</form>
+
+<main id="app" hidden>
+  <div id="bar"><span id="tabs"></span><span id="count" style="color:var(--dim)"></span><input id="q" type="search" placeholder="Search"></div>
+  <div id="grid"></div>
+  <div id="empty" hidden>Nothing here yet. Add a folder in the PocketMedia app and wait for the scan to finish.</div>
+  <button id="more" class="ghost" hidden>Load more</button>
+</main>
+
+<div id="player" hidden>
+  <div id="stage"></div>
+  <div id="ptitle"></div>
+  <div id="pmsg"></div>
+  <div id="pact"><a id="dl" href="#">Download</a><button class="ghost" id="close">Close</button></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const PAGE = 60;
+let token = null, curLib = null, start = 0, total = 0, query = '', timer = null;
+
+function save(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+function url(path, params) {
+  const u = new URL(path, location.origin);
+  for (const k in (params || {})) u.searchParams.set(k, params[k]);
+  if (token) u.searchParams.set('api_key', token);
+  return u.pathname + u.search;
+}
+
+async function get(path, params) {
+  const r = await fetch(url(path, params));
+  if (r.status === 401) { logout(); throw new Error('Session expired'); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function showLogin(msg) {
+  $('#app').hidden = true; $('#logout').hidden = true; $('#login').hidden = false;
+  $('#err').textContent = msg || '';
+}
+
+function logout() { token = null; save('pm_token', null); showLogin(); }
+
+async function login(user, pw) {
+  const r = await fetch('/Users/AuthenticateByName', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ Username: user, Pw: pw })
+  });
+  if (!r.ok) throw new Error('Wrong username or password');
+  const d = await r.json();
+  token = d.AccessToken; save('pm_token', token); save('pm_user', user);
+  await showApp();
+}
+
+async function showApp() {
+  const libs = (await get('/UserViews')).Items;
+  $('#login').hidden = true; $('#app').hidden = false; $('#logout').hidden = false;
+  const tabs = $('#tabs'); tabs.textContent = '';
+  libs.forEach((l, i) => {
+    const b = document.createElement('button');
+    b.className = 'tab ghost'; b.textContent = l.Name; b.style.marginRight = '6px';
+    b.onclick = () => { query = ''; $('#q').value = ''; selectLib(l.Id); };
+    b.dataset.id = l.Id; tabs.appendChild(b);
+  });
+  if (libs.length) selectLib(libs[0].Id);
+  else { $('#grid').textContent = ''; $('#empty').hidden = false; }
+}
+
+function selectLib(id) {
+  curLib = id;
+  document.querySelectorAll('#tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+  loadItems(true);
+}
+
+async function loadItems(reset) {
+  if (reset) { start = 0; $('#grid').textContent = ''; }
+  const p = { SortBy: 'SortName', Limit: PAGE, StartIndex: start };
+  if (query) { p.Recursive = 'true'; p.SearchTerm = query; p.IncludeItemTypes = 'Movie,Audio'; }
+  else if (curLib) p.ParentId = curLib;
+  else return;
+  const d = await get('/Items', p);
+  total = d.TotalRecordCount;
+  d.Items.forEach(addCard);
+  start += d.Items.length;
+  $('#more').hidden = start >= total;
+  $('#count').textContent = total + ' items';
+  $('#empty').hidden = total > 0;
+}
+
+function fmt(ticks) {
+  const s = Math.round((ticks || 0) / 1e7);
+  if (!s) return '';
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? h + 'h ' + m + 'm' : m + ' min';
+}
+
+function addCard(it) {
+  const c = document.createElement('div'); c.className = 'card';
+  const t = document.createElement('div'); t.className = 'thumb';
+  if (it.ImageTags && it.ImageTags.Primary) {
+    const img = document.createElement('img'); img.loading = 'lazy';
+    img.src = url('/Items/' + it.Id + '/Images/Primary');
+    img.onerror = () => { t.textContent = '▶'; };
+    t.appendChild(img);
+  } else t.textContent = it.MediaType === 'Audio' ? '♪' : '▶';
+  const m = document.createElement('div'); m.className = 'meta';
+  const b = document.createElement('b'); b.textContent = it.Name; b.title = it.Name;
+  const s = document.createElement('span'); s.textContent = [fmt(it.RunTimeTicks), (it.Container || '').toUpperCase()].filter(Boolean).join(' · ');
+  m.append(b, s); c.append(t, m);
+  c.onclick = () => play(it);
+  $('#grid').appendChild(c);
+}
+
+function play(it) {
+  const isVideo = it.MediaType === 'Video';
+  const el = document.createElement(isVideo ? 'video' : 'audio');
+  el.controls = true; el.autoplay = true; el.playsInline = true;
+  el.src = url((isVideo ? '/Videos/' : '/Audio/') + it.Id + '/stream', { static: 'true', mediaSourceId: it.Id });
+  el.onerror = () => {
+    $('#pmsg').textContent = "This browser can't play this file (common with MKV, HEVC, AC3/DTS). " +
+      "Use the Download link, VLC, or a Jellyfin app.";
+  };
+  $('#stage').textContent = ''; $('#stage').appendChild(el);
+  $('#ptitle').textContent = it.Name; $('#pmsg').textContent = '';
+  $('#dl').href = url('/Items/' + it.Id + '/Download');
+  $('#player').hidden = false;
+}
+
+function closePlayer() {
+  const el = $('#stage').firstChild;
+  if (el) { el.pause(); el.removeAttribute('src'); el.load(); }
+  $('#stage').textContent = ''; $('#player').hidden = true;
+}
+
+$('#close').onclick = closePlayer;
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#player').hidden) closePlayer(); });
+$('#logout').onclick = logout;
+$('#more').onclick = () => loadItems(false);
+$('#q').oninput = e => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    query = e.target.value.trim();
+    document.querySelectorAll('#tabs .tab').forEach(b => b.classList.toggle('on', !query && b.dataset.id === curLib));
+    loadItems(true);
+  }, 300);
+};
+$('#login').onsubmit = async e => {
+  e.preventDefault();
+  try { await login($('#user').value.trim(), $('#pw').value); }
+  catch (err) { $('#err').textContent = err.message; }
+};
+
+(async function init() {
+  try {
+    const info = await (await fetch('/System/Info/Public')).json();
+    $('#sname').textContent = info.ServerName; document.title = info.ServerName;
+    const users = await (await fetch('/Users/Public')).json();
+    const u = users[0];
+    $('#user').value = load('pm_user') || (u ? u.Name : 'user');
+    token = load('pm_token');
+    if (token) { try { await showApp(); return; } catch (e) { token = null; } }
+    if (u && !u.HasPassword) { try { await login(u.Name, ''); return; } catch (e) {} }
+    showLogin();
+  } catch (e) {
+    showLogin('Cannot reach the server: ' + e.message);
+  }
+})();
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -23,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 
 /** Single-screen UI built in code: no layouts, no AppCompat, tiny APK. */
 class MainActivity : Activity() {
@@ -108,14 +110,18 @@ class MainActivity : Activity() {
         root.addView(foldersBox)
 
         root.addView(Button(this).apply {
-            text = "Add folder (internal storage or USB/OTG)"
+            text = "Add folder (USB / SD card / picker)"
             setOnClickListener { pickFolder() }
+        })
+        root.addView(Button(this).apply {
+            text = "Add internal folder (any, incl. Download)"
+            setOnClickListener { addInternalFolder() }
         })
 
         root.addView(TextView(this).apply {
-            text = "Android blocks choosing Download, the root of internal storage and Android/. " +
-                "Pick or create a subfolder (e.g. Movies) and put your media there. " +
-                "USB drives and SD cards can be chosen at their root."
+            text = "The system picker cannot choose Download or the internal storage root; use " +
+                "\"Add internal folder\" for those (needs All files access). USB drives and SD cards " +
+                "work with the picker, even at their root."
             textSize = 12f
             setPadding(0, dp(4), 0, 0)
         })
@@ -228,6 +234,82 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    // ---- "All files access" mode: plain paths, in-app folder browser ------------------
+
+    private fun hasAllFiles(): Boolean = when {
+        Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
+        Build.VERSION.SDK_INT >= 23 ->
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        else -> true
+    }
+
+    private fun addInternalFolder() {
+        if (hasAllFiles()) {
+            showDirPicker(Environment.getExternalStorageDirectory())
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            AlertDialog.Builder(this)
+                .setTitle("All files access")
+                .setMessage(
+                    "To share folders such as Download, allow \"All files access\" for PocketMedia on the " +
+                        "next screen, then come back and tap this button again."
+                )
+                .setPositiveButton("Open settings") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                        )
+                    } catch (e: Exception) {
+                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), REQ_STORAGE)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            showDirPicker(Environment.getExternalStorageDirectory())
+        }
+    }
+
+    private fun showDirPicker(dir: File) {
+        val top = Environment.getExternalStorageDirectory()
+        val subs = (dir.listFiles() ?: emptyArray())
+            .filter { it.isDirectory && !it.name.startsWith(".") }
+            .sortedBy { it.name.lowercase() }
+        val parent = dir.parentFile
+        val canGoUp = dir != top && parent != null
+        val labels = ArrayList<String>()
+        if (canGoUp) labels.add("[ .. up ]")
+        subs.forEach { labels.add(it.name) }
+
+        AlertDialog.Builder(this)
+            .setTitle(dir.absolutePath)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (canGoUp && which == 0) showDirPicker(parent!!)
+                else showDirPicker(subs[if (canGoUp) which - 1 else which])
+            }
+            .setPositiveButton("Select this folder") { _, _ -> addFileFolder(dir, top) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun addFileFolder(dir: File, top: File) {
+        val uri = Uri.fromFile(dir).toString()
+        val current = app.prefs.folders
+        if (current.none { it.uri == uri }) {
+            app.prefs.folders = current + Prefs.Folder(uri, if (dir == top) "Internal storage" else dir.name)
+        }
+        Library.rescan()
+        refresh()
+    }
+
     private fun removeFolder(f: Prefs.Folder) {
         try {
             contentResolver.releasePersistableUriPermission(Uri.parse(f.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -288,5 +370,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_TREE = 42
+        private const val REQ_STORAGE = 2
     }
 }
