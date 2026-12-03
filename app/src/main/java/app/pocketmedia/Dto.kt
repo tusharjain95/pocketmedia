@@ -104,6 +104,7 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         .put("IsFavorite", false)
         .put("Played", false)
         .put("Key", id)
+        .put("ItemId", id)
 
     fun library(f: Prefs.Folder): JSONObject {
         val id = libId(f)
