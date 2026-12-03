@@ -100,7 +100,9 @@ class MediaHttpServer(
 
         // Public endpoints (no token needed)
         when (lp) {
-            "/", "/web", "/index.html" -> return webHome()
+            "/", "/web", "/web/", "/index.html" ->
+                return if (hasJellyfinWeb) redirect("/web/index.html") else webHome()
+            "/simple" -> return webHome()
             "/health" -> return text("Healthy")
             "/favicon.ico" -> return notFound()
             "/debug/log" -> return text(reqLog.joinToString("\n").ifEmpty { "(no requests yet)" })
@@ -113,6 +115,10 @@ class MediaHttpServer(
             "/users/public" -> return json(Status.OK, JSONArray().put(dto.user()))
             "/users/authenticatebyname" ->
                 return if (s.method == Method.POST) authenticate(body) else notFound()
+        }
+
+        if (hasJellyfinWeb && s.uri.startsWith("/web/") && (s.method == Method.GET || s.method == Method.HEAD)) {
+            webAsset(s.uri.removePrefix("/web/").substringBefore('?'))?.let { return it }
         }
 
         // Like real Jellyfin, image and media-stream URLs are served without a token: players
@@ -410,6 +416,46 @@ class MediaHttpServer(
 
     private val webPage: ByteArray? by lazy {
         try { ctx.assets.open("web/index.html").use { it.readBytes() } } catch (e: IOException) { null }
+    }
+
+    /** True when the official Jellyfin web client was bundled into this build (assets/jellyfin-web). */
+    private val hasJellyfinWeb: Boolean by lazy {
+        try { ctx.assets.list("jellyfin-web")?.contains("index.html") == true } catch (e: IOException) { false }
+    }
+
+    private fun redirect(to: String): Response {
+        val r = NanoHTTPD.newFixedLengthResponse(Status.REDIRECT, "text/plain", "")
+        r.addHeader("Location", to)
+        return r
+    }
+
+    private fun webAsset(rawPath: String): Response? {
+        val path = java.net.URLDecoder.decode(rawPath.ifEmpty { "index.html" }, "UTF-8")
+        if (path.contains("..") || path.startsWith("/")) return null
+        val stream = try { ctx.assets.open("jellyfin-web/$path") } catch (e: IOException) { return null }
+        val ext = path.substringAfterLast('.', "").lowercase()
+        val mime = when (ext) {
+            "html" -> "text/html; charset=utf-8"
+            "js", "mjs" -> "text/javascript; charset=utf-8"
+            "css" -> "text/css; charset=utf-8"
+            "json", "map" -> "application/json; charset=utf-8"
+            "webmanifest" -> "application/manifest+json"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "ico" -> "image/x-icon"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            "ttf" -> "font/ttf"
+            "wasm" -> "application/wasm"
+            "txt" -> "text/plain; charset=utf-8"
+            "mp3" -> "audio/mpeg"
+            else -> "application/octet-stream"
+        }
+        val r = NanoHTTPD.newChunkedResponse(Status.OK, mime, stream)
+        r.addHeader("Cache-Control", if (path == "index.html" || path == "config.json") "no-cache" else "public, max-age=86400")
+        return r
     }
 
     /** Built-in browser UI: sign in, browse libraries, play in an HTML5 player. */

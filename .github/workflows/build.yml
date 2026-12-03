@@ -31,6 +31,26 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Bundle the official Jellyfin web client so the official Jellyfin apps (webOS, Android, browsers)
+      # can load it from the server. Best-effort: if this fails, the APK still builds without it
+      # and the server falls back to the small built-in web page.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Jellyfin web client (best effort)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 --branch v10.11.11 https://github.com/jellyfin/jellyfin-web /tmp/jellyfin-web
+          cd /tmp/jellyfin-web
+          npm ci --no-audit --no-fund
+          npm run build:production
+          rm -rf "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets"
+          cp -r dist "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web"
+          find "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web" -name '*.map' -delete
+          du -sh "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web"
+
       # Optional: override the committed sideload key with your own private key (see README).
       - name: Decode signing keystore (optional)
         env:

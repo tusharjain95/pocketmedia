@@ -12,3 +12,4 @@ app/build/
 *.keystore
 !signing/pocketmedia-sideload.jks
 keystore.properties
+/app/src/main/assets/jellyfin-web/
