@@ -46,13 +46,32 @@ class MediaHttpServer(
         start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
     }
 
+    private val reqLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
+
+    private fun note(line: String) {
+        reqLog.addLast(line)
+        while (reqLog.size > 300) reqLog.pollFirst()
+    }
+
     override fun serve(session: IHTTPSession): Response {
-        return try {
+        val t0 = System.currentTimeMillis()
+        val resp = try {
             route(session)
         } catch (e: Exception) {
             Log.e(TAG, "request failed: ${session.uri}", e)
+            note("EXCEPTION on ${session.uri}: $e")
             json(Status.INTERNAL_ERROR, JSONObject().put("error", e.message ?: "error"))
         }
+        if (!session.uri.startsWith("/debug")) {
+            val qs = session.queryParameterString
+                ?.replace(Regex("(?i)(api_key|apikey)=[^&]*"), "\$1=***")
+                ?.let { "?$it" } ?: ""
+            val ua = (session.headers["user-agent"] ?: "").take(40)
+            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            note("$time ${session.method} ${session.uri}$qs -> ${resp.status.requestStatus} " +
+                "${System.currentTimeMillis() - t0}ms ua=$ua")
+        }
+        return resp
     }
 
     // ---------------------------------------------------------------- routing
@@ -69,6 +88,7 @@ class MediaHttpServer(
         when (lp) {
             "/", "/web", "/index.html" -> return webHome()
             "/health" -> return text("Healthy")
+            "/debug/log" -> return text(reqLog.joinToString("\n").ifEmpty { "(no requests yet)" })
             "/system/ping" -> return json(Status.OK, "\"Jellyfin Server\"")
             "/system/info/public" -> return json(Status.OK, dto.publicInfo(NetUtil.localIp(), prefs.port))
             "/branding/configuration" ->
@@ -216,6 +236,7 @@ class MediaHttpServer(
         val nameOk = name.equals(prefs.userName, ignoreCase = true)
         val pwOk = prefs.password.isEmpty() || pw == prefs.password
         if (!nameOk || !pwOk) {
+            note("login rejected: username='$name' (userOk=$nameOk, passwordOk=$pwOk)")
             return json(Status.UNAUTHORIZED, JSONObject().put("error", "Invalid username or password"))
         }
         val token = UUID.randomUUID().toString().replace("-", "")
@@ -226,7 +247,6 @@ class MediaHttpServer(
                 .put("User", dto.user())
                 .put("AccessToken", token)
                 .put("ServerId", prefs.serverId)
-                .put("SessionInfo", JSONObject().put("UserId", dto.userId()).put("ServerId", prefs.serverId))
         )
     }
 
