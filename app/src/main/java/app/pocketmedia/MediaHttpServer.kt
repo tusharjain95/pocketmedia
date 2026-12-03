@@ -99,7 +99,14 @@ class MediaHttpServer(
                 return if (s.method == Method.POST) authenticate(body) else notFound()
         }
 
-        if (!authorized(s, q)) {
+        // Like real Jellyfin, image and media-stream URLs are served without a token: players
+        // (ExoPlayer, Coil) fetch them without auth headers. Item ids are unguessable hashes.
+        val rest0 = lp.trim('/').split('/')
+        val openMedia = s.method == Method.GET || s.method == Method.HEAD
+        val isImage = rest0.size >= 3 && rest0[0] == "items" && rest0[2] == "images"
+        val isStream = rest0.size >= 3 && (rest0[0] == "videos" || rest0[0] == "audio") &&
+            rest0[2] in listOf("stream", "original", "universal", "master.m3u8")
+        if (!(openMedia && (isImage || isStream)) && !authorized(s, q)) {
             val rawAuth = s.headers["authorization"] ?: s.headers["x-emby-authorization"] ?: ""
             val auth = Regex("(?i)Token=\"([^\"]*)\"").replace(rawAuth) { m -> "Token=<len ${m.groupValues[1].length}>" }
             note("401 ${s.uri}: authHeader=[${auth.take(160)}] embyToken=${s.headers.containsKey("x-emby-token")} " +
