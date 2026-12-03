@@ -100,6 +100,10 @@ class MediaHttpServer(
         }
 
         if (!authorized(s, q)) {
+            val rawAuth = s.headers["authorization"] ?: s.headers["x-emby-authorization"] ?: ""
+            val auth = Regex("(?i)Token=\"([^\"]*)\"").replace(rawAuth) { m -> "Token=<len ${m.groupValues[1].length}>" }
+            note("401 ${s.uri}: authHeader=[${auth.take(160)}] embyToken=${s.headers.containsKey("x-emby-token")} " +
+                "apiKey=${q.containsKey("api_key")} (a valid token is ${expectedToken().length} chars)")
             return json(Status.UNAUTHORIZED, JSONObject().put("error", "Unauthorized"))
         }
 
