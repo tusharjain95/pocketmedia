@@ -33,6 +33,9 @@ object Prober {
                 s.put("Codec", codec(mime))
                 s.put("IsInterlaced", false)
                 s.put("IsForced", false)
+                s.put("IsHearingImpaired", false)
+                s.put("IsOriginal", false)
+                s.put("IsTextSubtitleStream", false)
                 s.put("IsExternal", false)
                 s.put("SupportsExternalStream", false)
                 when {
