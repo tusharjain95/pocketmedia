@@ -37,7 +37,6 @@ class MediaHttpServer(
 ) : NanoHTTPD(prefs.port) {
 
     private val dto = Dto(prefs, db)
-    private val tokens: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
     private val thumbLock = Any()
 
     fun startServer() {
@@ -88,6 +87,7 @@ class MediaHttpServer(
         when (lp) {
             "/", "/web", "/index.html" -> return webHome()
             "/health" -> return text("Healthy")
+            "/favicon.ico" -> return notFound()
             "/debug/log" -> return text(reqLog.joinToString("\n").ifEmpty { "(no requests yet)" })
             "/system/ping" -> return json(Status.OK, "\"Jellyfin Server\"")
             "/system/info/public" -> return json(Status.OK, dto.publicInfo(NetUtil.localIp(), prefs.port))
@@ -249,8 +249,7 @@ class MediaHttpServer(
             note("login rejected: username='$name' (userOk=$nameOk, passwordOk=$pwOk)")
             return json(Status.UNAUTHORIZED, JSONObject().put("error", "Invalid username or password"))
         }
-        val token = UUID.randomUUID().toString().replace("-", "")
-        tokens.add(token)
+        val token = expectedToken()
         return json(
             Status.OK,
             JSONObject()
@@ -270,7 +269,19 @@ class MediaHttpServer(
                 token = Regex("Token=\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(auth)?.groupValues?.get(1)
             }
         }
-        return token != null && tokens.contains(token)
+        return token != null &&
+            java.security.MessageDigest.isEqual(token.toByteArray(), expectedToken().toByteArray())
+    }
+
+    /**
+     * Stateless login token: HMAC of the credentials with a per-install secret. It survives server
+     * restarts and app updates, and changing the username or password invalidates it.
+     */
+    private fun expectedToken(): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(prefs.tokenSecret.toByteArray(), "HmacSHA256"))
+        val d = mac.doFinal((prefs.userName.lowercase() + "\u0000" + prefs.password).toByteArray())
+        return d.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     // ---------------------------------------------------------------- streaming

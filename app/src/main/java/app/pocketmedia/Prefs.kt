@@ -23,6 +23,19 @@ class Prefs(context: Context) {
             return id
         }
 
+    /** Random per-install secret used to derive login tokens that survive server restarts. */
+    val tokenSecret: String
+        @Synchronized get() {
+            var v = sp.getString("tokenSecret", null)
+            if (v == null) {
+                val b = ByteArray(32)
+                java.security.SecureRandom().nextBytes(b)
+                v = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                sp.edit().putString("tokenSecret", v).apply()
+            }
+            return v
+        }
+
     var serverName: String
         get() = sp.getString("serverName", null) ?: "PocketMedia (${Build.MODEL})"
         set(v) = sp.edit().putString("serverName", v.ifBlank { "PocketMedia" }).apply()
