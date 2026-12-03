@@ -1,0 +1,192 @@
+package app.pocketmedia
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** Builds the subset of Jellyfin JSON shapes that clients need to browse and direct-play. */
+class Dto(private val prefs: Prefs, private val db: MediaDb) {
+
+    fun userId(): String = Ids.md5("user:" + prefs.serverId)
+    fun rootId(): String = Ids.md5("root:" + prefs.serverId)
+    fun libId(f: Prefs.Folder): String = Ids.md5(f.uri)
+
+    fun publicInfo(ip: String?, port: Int): JSONObject = JSONObject()
+        .put("LocalAddress", if (ip != null) "http://$ip:$port" else JSONObject.NULL)
+        .put("ServerName", prefs.serverName)
+        .put("Version", FAKE_VERSION)
+        .put("ProductName", "Jellyfin Server")
+        .put("OperatingSystem", "Android")
+        .put("Id", prefs.serverId)
+        .put("StartupWizardCompleted", true)
+
+    fun user(): JSONObject {
+        val hasPw = prefs.password.isNotEmpty()
+        return JSONObject()
+            .put("Name", prefs.userName)
+            .put("ServerId", prefs.serverId)
+            .put("Id", userId())
+            .put("HasPassword", hasPw)
+            .put("HasConfiguredPassword", hasPw)
+            .put("HasConfiguredEasyPassword", false)
+            .put("EnableAutoLogin", false)
+            .put("Configuration", JSONObject()
+                .put("PlayDefaultAudioTrack", true)
+                .put("SubtitleLanguagePreference", "")
+                .put("DisplayMissingEpisodes", false)
+                .put("SubtitleMode", "Default")
+                .put("EnableLocalPassword", false)
+                .put("HidePlayedInLatest", true)
+                .put("RememberAudioSelections", true)
+                .put("RememberSubtitleSelections", true)
+                .put("EnableNextEpisodeAutoPlay", true))
+            .put("Policy", JSONObject()
+                .put("IsAdministrator", false)
+                .put("IsHidden", false)
+                .put("IsDisabled", false)
+                .put("EnableMediaPlayback", true)
+                .put("EnableAudioPlaybackTranscoding", false)
+                .put("EnableVideoPlaybackTranscoding", false)
+                .put("EnablePlaybackRemuxing", false)
+                .put("EnableContentDownloading", true)
+                .put("EnableAllFolders", true)
+                .put("EnableAllDevices", true)
+                .put("EnableAllChannels", true)
+                .put("EnableRemoteAccess", true)
+                .put("EnableLiveTvAccess", false)
+                .put("EnableLiveTvManagement", false)
+                .put("EnableContentDeletion", false)
+                .put("EnableSyncTranscoding", false)
+                .put("EnableMediaConversion", false)
+                .put("EnablePublicSharing", false)
+                .put("InvalidLoginAttemptCount", 0)
+                .put("LoginAttemptsBeforeLockout", -1)
+                .put("MaxActiveSessions", 0)
+                .put("RemoteClientBitrateLimit", 0)
+                .put("AuthenticationProviderId", "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider")
+                .put("PasswordResetProviderId", "Jellyfin.Server.Implementations.Users.DefaultPasswordResetProvider")
+                .put("SyncPlayAccess", "None"))
+    }
+
+    fun userData(id: String): JSONObject = JSONObject()
+        .put("PlaybackPositionTicks", 0)
+        .put("PlayCount", 0)
+        .put("IsFavorite", false)
+        .put("Played", false)
+        .put("Key", id)
+
+    fun library(f: Prefs.Folder): JSONObject {
+        val id = libId(f)
+        val videos = db.countKind(id, MediaTypes.VIDEO)
+        val audios = db.countKind(id, MediaTypes.AUDIO)
+        return JSONObject()
+            .put("Name", f.name)
+            .put("ServerId", prefs.serverId)
+            .put("Id", id)
+            .put("Etag", id)
+            .put("DateCreated", iso(0))
+            .put("CanDelete", false)
+            .put("CanDownload", false)
+            .put("SortName", f.name.lowercase())
+            .put("IsFolder", true)
+            .put("Type", "CollectionFolder")
+            .put("CollectionType", if (audios > videos) "music" else "movies")
+            .put("ParentId", rootId())
+            .put("ChildCount", videos + audios)
+            .put("LocationType", "FileSystem")
+            .put("ImageTags", JSONObject())
+            .put("BackdropImageTags", JSONArray())
+            .put("UserData", userData(id))
+    }
+
+    fun item(i: MediaDb.Item): JSONObject {
+        val isVideo = i.kind == MediaTypes.VIDEO
+        val o = JSONObject()
+            .put("Name", i.title)
+            .put("ServerId", prefs.serverId)
+            .put("Id", i.id)
+            .put("Etag", i.id)
+            .put("DateCreated", iso(i.modified))
+            .put("CanDelete", false)
+            .put("CanDownload", true)
+            .put("SortName", i.title.lowercase())
+            .put("Container", i.container)
+            .put("RunTimeTicks", i.durationMs * 10_000L)
+            .put("IsFolder", false)
+            .put("Type", if (isVideo) "Movie" else "Audio")
+            .put("ParentId", i.lib)
+            .put("Path", "/" + i.name)
+            .put("MediaType", if (isVideo) "Video" else "Audio")
+            .put("LocationType", "FileSystem")
+            .put("VideoType", "VideoFile")
+            .put("UserData", userData(i.id))
+            .put("BackdropImageTags", JSONArray())
+            .put("MediaSources", JSONArray().put(mediaSource(i)))
+            .put("MediaStreams", streams(i))
+        if (isVideo) {
+            o.put("ImageTags", JSONObject().put("Primary", i.id))
+            if (i.width > 0) o.put("Width", i.width)
+            if (i.height > 0) o.put("Height", i.height)
+            if (i.width > 0 && i.height > 0) o.put("PrimaryImageAspectRatio", i.width.toDouble() / i.height)
+        } else {
+            o.put("ImageTags", JSONObject())
+        }
+        return o
+    }
+
+    fun mediaSource(i: MediaDb.Item): JSONObject = JSONObject()
+        .put("Protocol", "File")
+        .put("Id", i.id)
+        .put("Path", "/" + i.name)
+        .put("Type", "Default")
+        .put("Container", i.container)
+        .put("Size", i.size)
+        .put("Name", i.title)
+        .put("IsRemote", false)
+        .put("RunTimeTicks", i.durationMs * 10_000L)
+        .put("SupportsTranscoding", false)
+        .put("SupportsDirectStream", true)
+        .put("SupportsDirectPlay", true)
+        .put("IsInfiniteStream", false)
+        .put("RequiresOpening", false)
+        .put("RequiresClosing", false)
+        .put("RequiresLooping", false)
+        .put("SupportsProbing", false)
+        .put("ReadAtNativeFramerate", false)
+        .put("IgnoreDns", false)
+        .put("IgnoreIndex", false)
+        .put("GenPtsInput", false)
+        .put("VideoType", "VideoFile")
+        .put("MediaStreams", streams(i))
+        .put("MediaAttachments", JSONArray())
+        .put("Formats", JSONArray())
+        .put("RequiredHttpHeaders", JSONObject())
+
+    fun playbackInfo(i: MediaDb.Item): JSONObject = JSONObject()
+        .put("MediaSources", JSONArray().put(
+            mediaSource(i).put("DirectStreamUrl", "/Videos/${i.id}/stream?static=true&mediaSourceId=${i.id}")
+        ))
+        .put("PlaySessionId", Ids.md5("play:" + i.id + System.nanoTime()))
+
+    fun result(items: List<JSONObject>, total: Int, start: Int): JSONObject {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return JSONObject().put("Items", arr).put("TotalRecordCount", total).put("StartIndex", start)
+    }
+
+    private fun streams(i: MediaDb.Item): JSONArray = try { JSONArray(i.streams) } catch (e: Exception) { JSONArray() }
+
+    private fun iso(ms: Long): String {
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        f.timeZone = TimeZone.getTimeZone("UTC")
+        return f.format(Date(ms))
+    }
+
+    companion object {
+        /** Reported version; clients gate features on it. Bump if a client demands newer. */
+        const val FAKE_VERSION = "10.9.11"
+    }
+}
