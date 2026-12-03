@@ -186,7 +186,10 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
     }
 
     companion object {
-        /** Reported version; clients gate features on it. Bump if a client demands newer. */
-        const val FAKE_VERSION = "10.11.4"
+        /**
+         * Reported version; clients gate on it. The Jellyfin SDK flags servers older than its own API
+         * version as outdated, so this is deliberately above any real 10.11.x patch release.
+         */
+        const val FAKE_VERSION = "10.11.99"
     }
 }

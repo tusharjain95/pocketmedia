@@ -42,6 +42,7 @@ class MediaHttpServer(
 
     fun startServer() {
         setAsyncRunner(PoolRunner(24))
+        setServerSocketFactory(NanoHTTPD.ServerSocketFactory { NoDnsServerSocket() })
         start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
     }
 
