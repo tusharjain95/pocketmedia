@@ -335,6 +335,7 @@ class MainActivity : Activity() {
         val pass = field("Password (empty = open on your network)", p.password,
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val port = field("Port", p.port.toString(), InputType.TYPE_CLASS_NUMBER)
+        val ver = field("Reported Jellyfin version (advanced, e.g. 12.99.0)", p.reportedVersion)
 
         AlertDialog.Builder(this)
             .setTitle("Server settings")
@@ -343,6 +344,7 @@ class MainActivity : Activity() {
                 p.serverName = name.text.toString()
                 p.userName = user.text.toString()
                 p.password = pass.text.toString()
+                p.reportedVersion = ver.text.toString()
                 val newPort = port.text.toString().toIntOrNull()
                 if (newPort != null && newPort in 1024..65535) p.port = newPort
                 if (ServerService.running) ServerService.restart(this)

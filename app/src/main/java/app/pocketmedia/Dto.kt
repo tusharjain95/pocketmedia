@@ -17,7 +17,7 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
     fun publicInfo(ip: String?, port: Int): JSONObject = JSONObject()
         .put("LocalAddress", if (ip != null) "http://$ip:$port" else JSONObject.NULL)
         .put("ServerName", prefs.serverName)
-        .put("Version", FAKE_VERSION)
+        .put("Version", prefs.reportedVersion)
         .put("ProductName", "Jellyfin Server")
         .put("OperatingSystem", "Android")
         .put("Id", prefs.serverId)
@@ -183,13 +183,5 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         f.timeZone = TimeZone.getTimeZone("UTC")
         return f.format(Date(ms))
-    }
-
-    companion object {
-        /**
-         * Reported version; clients gate on it. The Jellyfin SDK flags servers older than its own API
-         * version as outdated, so this is deliberately above any real 10.11.x patch release.
-         */
-        const val FAKE_VERSION = "10.11.99"
     }
 }

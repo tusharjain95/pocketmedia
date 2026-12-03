@@ -27,6 +27,11 @@ class Prefs(context: Context) {
         get() = sp.getString("serverName", null) ?: "PocketMedia (${Build.MODEL})"
         set(v) = sp.edit().putString("serverName", v.ifBlank { "PocketMedia" }).apply()
 
+    /** Version string advertised to Jellyfin clients, which refuse servers older than they expect. */
+    var reportedVersion: String
+        get() = sp.getString("reportedVersion", null) ?: DEFAULT_VERSION
+        set(v) = sp.edit().putString("reportedVersion", if (VERSION_RE.matches(v.trim())) v.trim() else DEFAULT_VERSION).apply()
+
     var port: Int
         get() = sp.getInt("port", 8096)
         set(v) = sp.edit().putInt("port", v).apply()
@@ -62,4 +67,9 @@ class Prefs(context: Context) {
             v.forEach { arr.put(JSONObject().put("uri", it.uri).put("name", it.name)) }
             sp.edit().putString("folders", arr.toString()).apply()
         }
+
+    companion object {
+        const val DEFAULT_VERSION = "12.99.0"
+        private val VERSION_RE = Regex("""\d+\.\d+\.\d+""")
+    }
 }
