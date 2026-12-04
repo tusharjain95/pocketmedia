@@ -36,6 +36,11 @@ class Prefs(context: Context) {
             return v
         }
 
+    /** Adopts another install's identity so existing client logins/library ids keep working (settings import). */
+    fun restoreIdentity(serverId: String, tokenSecret: String) {
+        sp.edit().putString("serverId", serverId).putString("tokenSecret", tokenSecret).apply()
+    }
+
     var serverName: String
         get() = sp.getString("serverName", null) ?: "PocketMedia (${Build.MODEL})"
         set(v) = sp.edit().putString("serverName", v.ifBlank { "PocketMedia" }).apply()

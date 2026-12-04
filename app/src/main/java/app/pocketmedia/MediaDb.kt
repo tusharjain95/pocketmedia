@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** Tiny SQLite index of scanned media. No Room/kapt to keep the build and APK small. */
-class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db", null, 1) {
+class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db", null, 2) {
 
     data class Item(
         val id: String,
@@ -26,7 +26,30 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
         val modified: Long,
     )
 
+    /** Per-item watch state. Lives in its own table so rescans never touch it. */
+    data class UserData(
+        val id: String,
+        val name: String,
+        val size: Long,
+        val ticks: Long,
+        val playCount: Int,
+        val played: Boolean,
+        val favorite: Boolean,
+        val lastPlayed: Long,
+    )
+
+    private fun createUserData(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS userdata (" +
+                "id TEXT PRIMARY KEY, uname TEXT NOT NULL DEFAULT '', usize INTEGER NOT NULL DEFAULT 0, " +
+                "ticks INTEGER NOT NULL DEFAULT 0, play_count INTEGER NOT NULL DEFAULT 0, " +
+                "played INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, " +
+                "last_played INTEGER NOT NULL DEFAULT 0)"
+        )
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
+        createUserData(db)
         db.execSQL(
             "CREATE TABLE items (" +
                 "id TEXT PRIMARY KEY, lib TEXT NOT NULL, uri TEXT NOT NULL, name TEXT NOT NULL, " +
@@ -38,8 +61,130 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS items")
-        onCreate(db)
+        // v1 -> v2 only adds the userdata table; the media index is kept.
+        createUserData(db)
+    }
+
+    // ---- watch state ---------------------------------------------------------------
+
+    private fun udRow(c: Cursor) = UserData(
+        id = c.getString(0), name = c.getString(1), size = c.getLong(2), ticks = c.getLong(3),
+        playCount = c.getInt(4), played = c.getInt(5) != 0, favorite = c.getInt(6) != 0, lastPlayed = c.getLong(7),
+    )
+
+    fun userData(id: String): UserData? =
+        readableDatabase.rawQuery("SELECT $UD_COLS FROM userdata WHERE id = ?", arrayOf(id)).use {
+            if (it.moveToFirst()) udRow(it) else null
+        }
+
+    fun allUserData(): List<UserData> =
+        readableDatabase.rawQuery("SELECT $UD_COLS FROM userdata", null).use {
+            val l = ArrayList<UserData>(); while (it.moveToNext()) l.add(udRow(it)); l
+        }
+
+    private fun putUserData(u: UserData) {
+        val v = ContentValues().apply {
+            put("id", u.id); put("uname", u.name); put("usize", u.size); put("ticks", u.ticks)
+            put("play_count", u.playCount); put("played", if (u.played) 1 else 0)
+            put("favorite", if (u.favorite) 1 else 0); put("last_played", u.lastPlayed)
+        }
+        writableDatabase.insertWithOnConflict("userdata", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun base(id: String): UserData {
+        userData(id)?.let { return it }
+        val item = get(id)
+        return UserData(id, item?.name ?: "", item?.size ?: 0, 0, 0, false, false, 0)
+    }
+
+    /**
+     * Records a playback position (from Sessions/Playing/Progress and /Stopped).
+     * Mirrors Jellyfin's defaults: under 5% watched is not resumable; past 90% counts as watched on stop.
+     */
+    @Synchronized
+    fun savePlayback(id: String, ticks: Long, stopped: Boolean) {
+        val item = get(id) ?: return
+        val run = item.durationMs * 10_000L
+        val cur = base(id)
+        var t = ticks.coerceAtLeast(0)
+        var played = cur.played
+        var count = cur.playCount
+        if (run > 0 && t * 100 >= run * 90) {
+            if (stopped) { played = true; count += 1; t = 0 }
+        } else if (run > 0 && t * 100 < run * 5) {
+            t = 0
+        } else if (t > 0) {
+            played = false
+        }
+        putUserData(cur.copy(ticks = t, played = played, playCount = count, lastPlayed = System.currentTimeMillis()))
+    }
+
+    @Synchronized
+    fun setPlayed(id: String, played: Boolean) {
+        val cur = base(id)
+        putUserData(
+            cur.copy(
+                played = played, ticks = 0,
+                playCount = if (played) maxOf(cur.playCount, 1) else 0,
+                lastPlayed = if (played) System.currentTimeMillis() else cur.lastPlayed,
+            )
+        )
+    }
+
+    @Synchronized
+    fun setFavorite(id: String, fav: Boolean) {
+        putUserData(base(id).copy(favorite = fav))
+    }
+
+    /** Continue-watching list: started but not finished, most recently played first. */
+    fun resume(lib: String?, kind: String?, limit: Int): List<Item> {
+        val where = StringBuilder("id IN (SELECT id FROM userdata WHERE ticks > 0 AND played = 0)")
+        val args = ArrayList<String>()
+        if (lib != null) { where.append(" AND lib = ?"); args.add(lib) }
+        if (kind != null) { where.append(" AND kind = ?"); args.add(kind) }
+        val lim = if (limit > 0) " LIMIT $limit" else ""
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM items WHERE $where ORDER BY " +
+                "(SELECT last_played FROM userdata u WHERE u.id = items.id) DESC$lim",
+            args.toTypedArray()
+        ).use { val l = ArrayList<Item>(); while (it.moveToNext()) l.add(row(it)); l }
+    }
+
+    /**
+     * Re-attaches watch state to files whose id changed (moved folder, other device) by matching
+     * file name + size. Safe to call any time; cheap when nothing is orphaned.
+     */
+    @Synchronized
+    fun reconcileUserData() {
+        val db = writableDatabase
+        val orphans = db.rawQuery(
+            "SELECT $UD_COLS FROM userdata WHERE uname != '' AND id NOT IN (SELECT id FROM items)", null
+        ).use { val l = ArrayList<UserData>(); while (it.moveToNext()) l.add(udRow(it)); l }
+        for (o in orphans) {
+            val target = db.rawQuery(
+                "SELECT id FROM items WHERE name = ? AND size = ? LIMIT 1", arrayOf(o.name, o.size.toString())
+            ).use { if (it.moveToFirst()) it.getString(0) else null } ?: continue
+            val existing = userData(target)
+            db.delete("userdata", "id = ?", arrayOf(o.id))
+            if (existing == null || o.lastPlayed > existing.lastPlayed) putUserData(o.copy(id = target))
+        }
+    }
+
+    /** Merges exported watch state: newer last-played wins. Returns how many records were applied. */
+    @Synchronized
+    fun importUserData(list: List<UserData>): Int {
+        var n = 0
+        for (u in list) {
+            val id = when {
+                get(u.id) != null -> u.id
+                else -> readableDatabase.rawQuery(
+                    "SELECT id FROM items WHERE name = ? AND size = ? LIMIT 1", arrayOf(u.name, u.size.toString())
+                ).use { if (it.moveToFirst()) it.getString(0) else u.id }
+            }
+            val cur = userData(id)
+            if (cur == null || u.lastPlayed >= cur.lastPlayed) { putUserData(u.copy(id = id)); n++ }
+        }
+        return n
     }
 
     private fun row(c: Cursor) = Item(
@@ -69,18 +214,25 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
     fun query(
         lib: String?, kind: String?, search: String?,
         sortBy: String, desc: Boolean, start: Int, limit: Int,
+        flags: Set<String> = emptySet(),
     ): Pair<List<Item>, Int> {
         val where = ArrayList<String>()
         val args = ArrayList<String>()
         if (lib != null) { where.add("lib = ?"); args.add(lib) }
         if (kind != null) { where.add("kind = ?"); args.add(kind) }
         if (!search.isNullOrBlank()) { where.add("title LIKE ?"); args.add("%$search%") }
+        if ("isplayed" in flags) where.add("id IN (SELECT id FROM userdata WHERE played = 1)")
+        if ("isunplayed" in flags) where.add("id NOT IN (SELECT id FROM userdata WHERE played = 1)")
+        if ("isfavorite" in flags) where.add("id IN (SELECT id FROM userdata WHERE favorite = 1)")
+        if ("isresumable" in flags) where.add("id IN (SELECT id FROM userdata WHERE ticks > 0 AND played = 0)")
         val w = if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")
         val dir = if (desc) " DESC" else " ASC"
         val sort = sortBy.lowercase()
         val order = when {
             sort.contains("random") -> "RANDOM()"
-            sort.contains("datecreated") || sort.contains("dateplayed") || sort.contains("premieredate") ->
+            sort.contains("dateplayed") ->
+                "(SELECT last_played FROM userdata u WHERE u.id = items.id)$dir"
+            sort.contains("datecreated") || sort.contains("premieredate") ->
                 "modified$dir"
             else -> "title COLLATE NOCASE$dir"
         }
@@ -142,6 +294,7 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
     }
 
     companion object {
+        private const val UD_COLS = "id, uname, usize, ticks, play_count, played, favorite, last_played"
         private const val COLS =
             "id, lib, uri, name, title, container, mime, kind, size, duration, width, height, streams, modified"
     }

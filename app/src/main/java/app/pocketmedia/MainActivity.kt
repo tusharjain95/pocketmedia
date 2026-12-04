@@ -137,6 +137,14 @@ class MainActivity : Activity() {
             text = "Server settings"
             setOnClickListener { showSettings() }
         })
+        root.addView(Button(this).apply {
+            text = "Export settings (to set up another device)"
+            setOnClickListener { askExport() }
+        })
+        root.addView(Button(this).apply {
+            text = "Import settings from file"
+            setOnClickListener { askImport() }
+        })
         root.addView(CheckBox(this).apply {
             text = "Start automatically on boot"
             isChecked = app.prefs.autoStart
@@ -218,7 +226,12 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_TREE || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_EXPORT -> { data?.data?.let { writeExport(it) }; return }
+            REQ_IMPORT -> { data?.data?.let { readImport(it) }; return }
+        }
+        if (requestCode != REQ_TREE) return
         val uri = data?.data ?: return
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -319,6 +332,110 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    // ---- export / import of settings ---------------------------------------------------
+
+    private var exportWithWatch = true
+
+    private fun askExport() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        box.addView(TextView(this).apply {
+            text = "Saves server name, user, password, port, folders and the server identity. Clients that " +
+                "already signed in keep working on the other device after you import. Keep this file private: " +
+                "it contains your password."
+            textSize = 13f
+        })
+        val watch = CheckBox(this).apply { text = "Include watch history"; isChecked = true }
+        box.addView(watch)
+        AlertDialog.Builder(this)
+            .setTitle("Export settings")
+            .setView(box)
+            .setPositiveButton("Choose location") { _, _ ->
+                exportWithWatch = watch.isChecked
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json")
+                    .putExtra(Intent.EXTRA_TITLE, "pocketmedia-config.json")
+                try {
+                    startActivityForResult(i, REQ_EXPORT)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun writeExport(uri: Uri) {
+        val withWatch = exportWithWatch
+        Thread {
+            val msg = try {
+                val text = ConfigIo.export(app.prefs, app.db, withWatch)
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                "Settings exported"
+            } catch (e: Exception) {
+                "Export failed: ${e.message}"
+            }
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
+    private fun askImport() {
+        AlertDialog.Builder(this)
+            .setTitle("Import settings")
+            .setMessage(
+                "This replaces this server's name, login, port and identity with the ones in the file, and " +
+                    "adds its folders. Clients connected to this device's old identity will need to sign in again."
+            )
+            .setPositiveButton("Choose file") { _, _ ->
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                try {
+                    startActivityForResult(i, REQ_IMPORT)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun readImport(uri: Uri) {
+        Thread {
+            val outcome: Pair<String, Boolean> = try {
+                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                require(bytes.size <= 20_000_000) { "File is too large" }
+                val r = ConfigIo.import(this, app.prefs, app.db, bytes.toString(Charsets.UTF_8))
+                val sb = StringBuilder()
+                if (r.serverApplied) sb.append("Server settings applied.\n")
+                sb.append("${r.foldersAdded} folder(s) added.\n")
+                if (r.watchApplied > 0) sb.append("${r.watchApplied} watch record(s) imported.\n")
+                if (r.hasFileFolders && !hasAllFiles()) {
+                    sb.append("\nInternal-storage folders need \"All files access\": tap \"Add internal folder\" once to grant it.\n")
+                }
+                if (r.foldersNeedingAccess.isNotEmpty()) {
+                    sb.append("\nRe-add these with \"Add folder\" (USB/SD access is per device): ")
+                    sb.append(r.foldersNeedingAccess.joinToString(", ")).append("\n")
+                }
+                sb.toString().trim() to true
+            } catch (e: Exception) {
+                (e.message ?: "Import failed") to false
+            }
+            runOnUiThread {
+                if (outcome.second) {
+                    Library.rescan()
+                    if (ServerService.running) ServerService.restart(this)
+                    refresh()
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(if (outcome.second) "Import finished" else "Import failed")
+                    .setMessage(outcome.first)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }.start()
+    }
+
     private fun showSettings() {
         val p = app.prefs
         val box = LinearLayout(this).apply {
@@ -372,6 +489,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_TREE = 42
+        private const val REQ_EXPORT = 43
+        private const val REQ_IMPORT = 44
         private const val REQ_STORAGE = 2
     }
 }

@@ -69,6 +69,7 @@ class Scanner(private val ctx: Context, private val db: MediaDb, private val pre
             if (it.uri.startsWith("file:")) scanFiles(it) else scanSaf(it)
         }
         db.deleteLibsNotIn(folders.map { Ids.md5(it.uri) })
+        db.reconcileUserData()
     }
 
     /** Adds or refreshes one file in the index; unchanged files (same size + mtime) are not re-probed. */

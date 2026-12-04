@@ -157,10 +157,13 @@ class MediaHttpServer(
             lp == "/userviews" -> json(Status.OK, views())
             lp == "/items" -> json(Status.OK, items(q))
             lp == "/items/latest" -> json(Status.OK, latest(q))
-            lp == "/items/resume" || lp == "/useritems/resume" ||
-                lp == "/shows/nextup" || lp == "/shows/upcoming" -> json(Status.OK, dto.result(emptyList(), 0, 0))
+            lp == "/items/resume" || lp == "/useritems/resume" -> json(Status.OK, resume(q))
+            lp == "/shows/nextup" || lp == "/shows/upcoming" -> json(Status.OK, dto.result(emptyList(), 0, 0))
             lp == "/sessions" -> json(Status.OK, JSONArray())
-            lp.startsWith("/sessions/") -> noContent()
+            lp.startsWith("/sessions/") -> { sessionReport(lp, body); noContent() }
+            segs[0] == "playingitems" -> { playingItems(segs, q, s.method); noContent() }
+            segs[0] == "userplayeditems" || segs[0] == "userfavoriteitems" ->
+                markItem(segs[0], Ids.clean(segs.getOrElse(1) { "" }), s.method)
             lp.startsWith("/displaypreferences") -> json(
                 Status.OK,
                 JSONObject().put("Id", segs.getOrElse(1) { "usersettings" })
@@ -170,7 +173,7 @@ class MediaHttpServer(
             )
             lp == "/library/virtualfolders" -> json(Status.OK, JSONArray())
             segs[0] == "mediasegments" || segs[0] in EMPTY_LISTS -> json(Status.OK, dto.result(emptyList(), 0, 0))
-            segs[0] == "users" -> users(segs, q, s)
+            segs[0] == "users" -> users(segs, q, s, body)
             segs[0] == "items" -> itemRoutes(segs, q, s)
             (segs[0] == "videos" || segs[0] == "audio") && segs.size >= 3 -> {
                 val sub = segs[2]
@@ -182,17 +185,18 @@ class MediaHttpServer(
         }
     }
 
-    private fun users(segs: List<String>, q: Map<String, String>, s: IHTTPSession): Response {
+    private fun users(segs: List<String>, q: Map<String, String>, s: IHTTPSession, body: String?): Response {
         if (segs.size == 2) return json(Status.OK, dto.user())
         val rest = segs.drop(2)
         return when {
             rest[0] == "views" -> json(Status.OK, views())
             rest[0] == "items" && rest.size == 1 -> json(Status.OK, items(q))
             rest[0] == "items" && rest.size == 2 && rest[1] == "latest" -> json(Status.OK, latest(q))
-            rest[0] == "items" && rest.size == 2 && rest[1] == "resume" -> json(Status.OK, dto.result(emptyList(), 0, 0))
+            rest[0] == "items" && rest.size == 2 && rest[1] == "resume" -> json(Status.OK, resume(q))
             rest[0] == "items" && rest.size >= 2 -> itemRoutes(listOf("items") + rest.drop(1), q, s)
-            rest[0] == "favoriteitems" || rest[0] == "playeditems" || rest[0] == "playingitems" ->
-                json(Status.OK, dto.userData(rest.getOrElse(1) { "" }))
+            rest[0] == "favoriteitems" || rest[0] == "playeditems" ->
+                markItem(rest[0], Ids.clean(rest.getOrElse(1) { "" }), s.method)
+            rest[0] == "playingitems" -> { playingItems(segs, q, s.method); noContent() }
             else -> notFound()
         }
     }
@@ -258,7 +262,10 @@ class MediaHttpServer(
         val filters = (q["filters"] ?: "").lowercase()
         val empty = dto.result(emptyList(), 0, start)
 
-        if (q["isfavorite"] == "true" || filters.contains("isfavorite") || filters.contains("isresumable")) return empty
+        val flags = HashSet<String>()
+        filters.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { flags.add(it) }
+        if (q["isfavorite"] == "true") flags.add("isfavorite")
+        if (q["isplayed"] == "true") flags.add("isplayed") else if (q["isplayed"] == "false") flags.add("isunplayed")
         if (parent == dto.rootId()) return views()
         if (types.contains("collectionfolder") || types == "folder") return views()
         if (parent == null && q["recursive"] != "true" && types.isEmpty() && media.isEmpty()) return views()
@@ -279,8 +286,54 @@ class MediaHttpServer(
 
         val sortBy = q["sortby"] ?: ""
         val desc = (q["sortorder"] ?: "").lowercase().startsWith("desc")
-        val (list, total) = db.query(parent, kind, q["searchterm"], sortBy, desc, start, limit)
+        val (list, total) = db.query(parent, kind, q["searchterm"], sortBy, desc, start, limit, flags)
         return dto.result(list.map { dto.item(it) }, total, start)
+    }
+
+    /** "Continue watching": items with a saved position that aren't finished. */
+    private fun resume(q: Map<String, String>): JSONObject {
+        val parent = q["parentid"]?.let { Ids.clean(it) }
+        val lib = if (parent != null && prefs.folders.any { dto.libId(it) == parent }) parent else null
+        val media = (q["mediatypes"] ?: "").lowercase()
+        val types = (q["includeitemtypes"] ?: "").lowercase()
+        val wantsAudio = media.contains("audio") || types.contains("audio")
+        val wantsVideo = media.contains("video") || types.contains("movie")
+        if ((media.isNotEmpty() || types.isNotEmpty()) && !wantsAudio && !wantsVideo) {
+            return dto.result(emptyList(), 0, 0)
+        }
+        val kind = when {
+            wantsAudio && !wantsVideo -> MediaTypes.AUDIO
+            wantsVideo && !wantsAudio -> MediaTypes.VIDEO
+            else -> null
+        }
+        val list = db.resume(lib, kind, q["limit"]?.toIntOrNull() ?: 12)
+        return dto.result(list.map { dto.item(it) }, list.size, 0)
+    }
+
+    /** Playback reports from Sessions/Playing, /Progress and /Stopped: this is where resume positions come from. */
+    private fun sessionReport(lp: String, body: String?) {
+        if (!lp.startsWith("/sessions/playing")) return
+        val kind = lp.removePrefix("/sessions/playing").trim('/')
+        if (kind != "" && kind != "progress" && kind != "stopped") return
+        val b = try { JSONObject(body ?: return) } catch (e: Exception) { return }
+        val id = Ids.clean(b.optString("ItemId", ""))
+        if (id.isEmpty()) return
+        db.savePlayback(id, b.optLong("PositionTicks", 0L), kind == "stopped")
+    }
+
+    /** Older reporting API: /PlayingItems/{id}[/Progress]; DELETE means stopped. */
+    private fun playingItems(segs: List<String>, q: Map<String, String>, method: Method) {
+        val i = segs.indexOf("playingitems")
+        val id = Ids.clean(segs.getOrNull(i + 1) ?: return)
+        db.savePlayback(id, q["positionticks"]?.toLongOrNull() ?: 0L, method == Method.DELETE)
+    }
+
+    /** Mark played/unplayed and favorite/unfavorite (POST sets, DELETE clears). */
+    private fun markItem(kind: String, id: String, method: Method): Response {
+        val item = db.get(id) ?: return notFound()
+        val on = method != Method.DELETE
+        if (kind.contains("favorite")) db.setFavorite(id, on) else db.setPlayed(id, on)
+        return json(Status.OK, dto.userData(id, item.durationMs * 10_000L))
     }
 
     private fun latest(q: Map<String, String>): JSONArray {

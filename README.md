@@ -108,3 +108,13 @@ Request path for playback: client -> `/Items/{id}/PlaybackInfo` -> `/Videos/{id}
 ## License
 
 MIT. "Jellyfin" is a trademark of its respective owners; this project is independent and not affiliated with it.
+
+## Resume, watched status and settings export
+
+- **Resume / Continue Watching:** clients report their position to the server, which stores it per file
+  (resume position, watched, favorite). It survives rescans and shows in every client's "Continue watching".
+  Under 5% watched isn't resumable; past 90% counts as watched.
+- **Export / Import settings** (main screen): saves server name, login, port, folders, the server identity
+  and (optionally) watch history to one JSON file. Import it on another device and clients that already
+  signed in keep working. Internal-storage folders carry over; USB/SD folders must be re-added there
+  (Android grants that access per device). The file contains your password, so keep it private.

@@ -98,13 +98,19 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
                 .put("SyncPlayAccess", "None"))
     }
 
-    fun userData(id: String): JSONObject = JSONObject()
-        .put("PlaybackPositionTicks", 0)
-        .put("PlayCount", 0)
-        .put("IsFavorite", false)
-        .put("Played", false)
-        .put("Key", id)
-        .put("ItemId", id)
+    fun userData(id: String, runTicks: Long = 0): JSONObject {
+        val u = db.userData(id)
+        val o = JSONObject()
+            .put("PlaybackPositionTicks", u?.ticks ?: 0L)
+            .put("PlayCount", u?.playCount ?: 0)
+            .put("IsFavorite", u?.favorite ?: false)
+            .put("Played", u?.played ?: false)
+            .put("Key", id)
+            .put("ItemId", id)
+        if (u != null && u.lastPlayed > 0) o.put("LastPlayedDate", iso(u.lastPlayed))
+        if (u != null && runTicks > 0 && u.ticks > 0) o.put("PlayedPercentage", u.ticks * 100.0 / runTicks)
+        return o
+    }
 
     fun library(f: Prefs.Folder): JSONObject {
         val id = libId(f)
@@ -150,7 +156,7 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
             .put("MediaType", if (isVideo) "Video" else "Audio")
             .put("LocationType", "FileSystem")
             .put("VideoType", "VideoFile")
-            .put("UserData", userData(i.id))
+            .put("UserData", userData(i.id, i.durationMs * 10_000L))
             .put("BackdropImageTags", JSONArray())
             .put("MediaSources", JSONArray().put(mediaSource(i)))
             .put("MediaStreams", streams(i))
