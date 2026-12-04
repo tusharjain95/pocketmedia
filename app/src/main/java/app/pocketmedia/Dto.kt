@@ -192,6 +192,14 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         .put("GenPtsInput", false)
         .put("VideoType", "VideoFile")
         .put("MediaStreams", streams(i))
+        .apply {
+            // The player picks its initial audio track from this index.
+            val st = streams(i)
+            for (n in 0 until st.length()) {
+                val o = st.optJSONObject(n) ?: continue
+                if (o.optString("Type") == "Audio") { put("DefaultAudioStreamIndex", o.optInt("Index", n)); break }
+            }
+        }
         .put("MediaAttachments", JSONArray())
         .put("Formats", JSONArray())
         .put("RequiredHttpHeaders", JSONObject())

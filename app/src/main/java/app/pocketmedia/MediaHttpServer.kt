@@ -203,8 +203,7 @@ class MediaHttpServer(
             "suggestions" -> return json(Status.OK, dto.result(emptyList(), 0, 0))
             "filters", "filters2" -> return json(
                 Status.OK,
-                JSONObject().put("Genres", JSONArray()).put("Tags", JSONArray())
-                    .put("OfficialRatings", JSONArray()).put("Years", JSONArray())
+                JSONObject().put("Genres", JSONArray()).put("Tags", JSONArray()).put("OfficialRatings", JSONArray()).put("Years", JSONArray())
             )
         }
         val id = Ids.clean(segs[1])
@@ -223,8 +222,15 @@ class MediaHttpServer(
             "download", "file" -> stream(s, id, true)
             "localtrailers", "specialfeatures" -> json(Status.OK, JSONArray())
             "intros", "additionalparts" -> json(Status.OK, dto.result(emptyList(), 0, 0))
-            "themesongs", "themevideos", "thememedia" ->
+            "themesongs", "themevideos" ->
                 json(Status.OK, dto.result(emptyList(), 0, 0).put("OwnerId", id))
+            "thememedia" -> {
+                fun empty() = dto.result(emptyList(), 0, 0).put("OwnerId", id)
+                json(Status.OK, JSONObject()
+                    .put("ThemeVideosResult", empty())
+                    .put("ThemeSongsResult", empty())
+                    .put("SoundtrackSongsResult", empty()))
+            }
             "similar", "instantmix" -> json(Status.OK, dto.result(emptyList(), 0, 0))
             else -> notFound()
         }
@@ -583,6 +589,7 @@ class MediaHttpServer(
             "window.addEventListener('error',function(e){s('error: '+e.message+' @'+(e.filename||'')+':'+(e.lineno||''));});" +
             "window.addEventListener('unhandledrejection',function(e){var r=e.reason;s('rejection: '+(r&&(r.stack||r.message)||r));});" +
             "['error','warn'].forEach(function(k){var o=console[k];console[k]=function(){try{s(k+': '+Array.prototype.slice.call(arguments).map(function(a){return a&&a.stack?a.stack:(typeof a==='object'?JSON.stringify(a):a);}).join(' '));}catch(e){}o.apply(console,arguments);};});" +
+            "var f=window.fetch;if(f){window.fetch=function(){var u=arguments[0];return f.apply(this,arguments).catch(function(e){s('fetch failed: '+(u&&u.url||u)+' '+e);throw e;});};}" +
             "})();</script>"
         private const val JSON = "application/json; charset=utf-8"
         /** Browse endpoints we do not implement: answer "nothing here" instead of 404 so clients carry on. */
