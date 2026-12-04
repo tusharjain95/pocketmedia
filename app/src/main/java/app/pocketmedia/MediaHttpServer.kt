@@ -140,6 +140,13 @@ class MediaHttpServer(
         }
 
         return when {
+            lp == "/system/endpoint" -> json(Status.OK, JSONObject().put("IsLocal", true).put("IsInNetwork", true))
+            lp == "/playback/bitratetest" -> {
+                val size = (q["size"]?.toLongOrNull() ?: 500_000L).coerceIn(1L, 10_000_000L).toInt()
+                NanoHTTPD.newFixedLengthResponse(
+                    Status.OK, "application/octet-stream", ByteArrayInputStream(ByteArray(size)), size.toLong()
+                )
+            }
             lp == "/system/info" -> json(Status.OK, dto.publicInfo(NetUtil.localIp(), prefs.port))
             lp == "/users" -> json(Status.OK, JSONArray().put(dto.user()))
             lp == "/users/me" -> json(Status.OK, dto.user())
