@@ -69,7 +69,10 @@ class MediaHttpServer(
             val ua = (session.headers["user-agent"] ?: "").take(40)
             val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
             note("$time ${session.method} ${session.uri}$qs -> ${resp.status.requestStatus} " +
-                "${System.currentTimeMillis() - t0}ms ua=$ua")
+                "${System.currentTimeMillis() - t0}ms ua=$ua" +
+                (if (session.uri.startsWith("/Videos", true) || session.uri.startsWith("/Audio", true))
+                    " range=${session.headers["range"]} type=${resp.mimeType} len=${resp.getHeader("Content-Length")} cr=${resp.getHeader("Content-Range")}"
+                else ""))
         }
         return resp
     }
