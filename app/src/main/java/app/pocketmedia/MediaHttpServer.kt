@@ -106,6 +106,10 @@ class MediaHttpServer(
             "/", "/web", "/web/", "/index.html" ->
                 return if (hasJellyfinWeb) redirect("/web/index.html") else webHome()
             "/simple" -> return webHome()
+            "/debug/clientlog" -> {
+                note("CLIENT " + (q["m"] ?: "").take(600))
+                return noContent()
+            }
             "/health" -> return text("Healthy")
             "/favicon.ico" -> return notFound()
             "/debug/log" -> return text(reqLog.joinToString("\n").ifEmpty { "(no requests yet)" })
@@ -443,6 +447,16 @@ class MediaHttpServer(
         val path = java.net.URLDecoder.decode(rawPath.ifEmpty { "index.html" }, "UTF-8")
         if (path.contains("..") || path.startsWith("/")) return null
         val stream = try { ctx.assets.open("jellyfin-web/$path") } catch (e: IOException) { return null }
+        if (path == "index.html") {
+            val html = stream.use { it.readBytes() }.toString(Charsets.UTF_8)
+            val patched = html.replaceFirst("<head>", "<head>" + CLIENT_LOG_SCRIPT)
+            val bytes = patched.toByteArray(Charsets.UTF_8)
+            val r = NanoHTTPD.newFixedLengthResponse(
+                Status.OK, "text/html; charset=utf-8", ByteArrayInputStream(bytes), bytes.size.toLong()
+            )
+            r.addHeader("Cache-Control", "no-cache")
+            return r
+        }
         val ext = path.substringAfterLast('.', "").lowercase()
         val mime = when (ext) {
             "html" -> "text/html; charset=utf-8"
@@ -559,6 +573,14 @@ class MediaHttpServer(
 
     companion object {
         private const val TAG = "MediaHttpServer"
+
+        /** Sends browser-side errors/warnings to the server log (/debug/log) so web-client problems are visible. */
+        private const val CLIENT_LOG_SCRIPT = "<script>(function(){function s(m){try{var x=new XMLHttpRequest();" +
+            "x.open('GET','/debug/clientlog?m='+encodeURIComponent(String(m).slice(0,500)),true);x.send();}catch(e){}}" +
+            "window.addEventListener('error',function(e){s('error: '+e.message+' @'+(e.filename||'')+':'+(e.lineno||''));});" +
+            "window.addEventListener('unhandledrejection',function(e){var r=e.reason;s('rejection: '+(r&&(r.stack||r.message)||r));});" +
+            "['error','warn'].forEach(function(k){var o=console[k];console[k]=function(){try{s(k+': '+Array.prototype.slice.call(arguments).map(function(a){return a&&a.stack?a.stack:(typeof a==='object'?JSON.stringify(a):a);}).join(' '));}catch(e){}o.apply(console,arguments);};});" +
+            "})();</script>"
         private const val JSON = "application/json; charset=utf-8"
         /** Browse endpoints we do not implement: answer "nothing here" instead of 404 so clients carry on. */
         private val EMPTY_LISTS = setOf("genres", "studios", "persons", "artists", "musicgenres", "playlists", "collections")
