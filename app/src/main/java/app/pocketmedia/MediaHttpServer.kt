@@ -221,7 +221,10 @@ class MediaHttpServer(
             }
             "images" -> image(id)
             "download", "file" -> stream(s, id, true)
-            "localtrailers", "specialfeatures", "intros", "themesongs", "thememedia" -> json(Status.OK, JSONArray())
+            "localtrailers", "specialfeatures" -> json(Status.OK, JSONArray())
+            "intros", "additionalparts" -> json(Status.OK, dto.result(emptyList(), 0, 0))
+            "themesongs", "themevideos", "thememedia" ->
+                json(Status.OK, dto.result(emptyList(), 0, 0).put("OwnerId", id))
             "similar", "instantmix" -> json(Status.OK, dto.result(emptyList(), 0, 0))
             else -> notFound()
         }
