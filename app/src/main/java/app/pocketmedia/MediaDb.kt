@@ -199,6 +199,19 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
             if (it.moveToFirst()) row(it) else null
         }
 
+    /** Name-only view of video files for show grouping (skips the heavy stream JSON). */
+    fun lightVideos(lib: String?): List<Shows.Light> {
+        val where = if (lib == null) "kind = ?" else "kind = ? AND lib = ?"
+        val args = if (lib == null) arrayOf(MediaTypes.VIDEO) else arrayOf(MediaTypes.VIDEO, lib)
+        return readableDatabase.rawQuery("SELECT id, lib, name, title, modified FROM items WHERE $where", args).use {
+            val l = ArrayList<Shows.Light>()
+            while (it.moveToNext()) l.add(Shows.Light(it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getLong(4)))
+            l
+        }
+    }
+
+    fun userStates(): Map<String, UserData> = allUserData().associateBy { it.id }
+
     fun byIds(ids: List<String>): List<Item> = ids.mapNotNull { get(it) }
 
     fun count(lib: String? = null): Int {

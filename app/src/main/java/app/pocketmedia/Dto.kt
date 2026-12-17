@@ -114,8 +114,17 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
 
     fun library(f: Prefs.Folder): JSONObject {
         val id = libId(f)
-        val videos = db.countKind(id, MediaTypes.VIDEO)
+        val vids = db.lightVideos(id)
+        val videos = vids.size
+        val episodes = vids.count { Shows.parse(it.name) != null }
         val audios = db.countKind(id, MediaTypes.AUDIO)
+        // Only episodes -> TV library; only plain videos -> movies; both -> mixed (no collection type).
+        val ctype: String? = when {
+            videos == 0 && audios > 0 -> "music"
+            episodes == 0 -> "movies"
+            episodes == videos -> "tvshows"
+            else -> null
+        }
         return JSONObject()
             .put("Name", f.name)
             .put("ServerId", prefs.serverId)
@@ -127,7 +136,7 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
             .put("SortName", f.name.lowercase())
             .put("IsFolder", true)
             .put("Type", "CollectionFolder")
-            .put("CollectionType", if (audios > videos) "music" else "movies")
+            .apply { if (ctype != null) put("CollectionType", ctype) }
             .put("ParentId", rootId())
             .put("ChildCount", videos + audios)
             .put("LocationType", "FileSystem")
@@ -168,7 +177,66 @@ class Dto(private val prefs: Prefs, private val db: MediaDb) {
         } else {
             o.put("ImageTags", JSONObject())
         }
+        if (isVideo) Shows.parse(i.name)?.let { ep ->
+            val sid = Shows.seriesId(i.lib, ep.key)
+            val seasonId = Shows.seasonId(sid, ep.season)
+            o.put("Type", "Episode")
+                .put("Name", "Episode ${ep.episode}")
+                .put("SortName", "%02d-%04d".format(ep.season, ep.episode))
+                .put("SeriesName", ep.show)
+                .put("SeriesId", sid)
+                .put("SeasonId", seasonId)
+                .put("SeasonName", Shows.seasonName(ep.season))
+                .put("ParentId", seasonId)
+                .put("ParentIndexNumber", ep.season)
+                .put("IndexNumber", ep.episode)
+                .put("SeriesPrimaryImageTag", sid)
+                .put("ParentPrimaryImageTag", seasonId)
+        }
         return o
+    }
+
+    private fun folderBase(id: String, name: String, type: String, parent: String): JSONObject = JSONObject()
+        .put("Name", name)
+        .put("ServerId", prefs.serverId)
+        .put("Id", id)
+        .put("Etag", id)
+        .put("DateCreated", iso(0))
+        .put("CanDelete", false)
+        .put("CanDownload", false)
+        .put("SortName", name.lowercase())
+        .put("IsFolder", true)
+        .put("Type", type)
+        .put("ParentId", parent)
+        .put("LocationType", "FileSystem")
+        .put("BackdropImageTags", JSONArray())
+
+    private fun folderState(id: String, total: Int, unplayed: Int): JSONObject =
+        userData(id).put("UnplayedItemCount", unplayed).put("Played", total > 0 && unplayed == 0)
+
+    fun series(s: Shows.Show, ix: Shows.Index): JSONObject {
+        val o = folderBase(s.id, s.name, "Series", s.lib)
+            .put("ChildCount", s.seasons.size)
+            .put("RecursiveItemCount", s.entries.size)
+            .put("ImageTags", JSONObject().put("Primary", s.id))
+            .put("UserData", folderState(s.id, s.entries.size, ix.unplayed(s.entries)))
+            .put("DateCreated", iso(s.entries.maxOf { it.item.modified }))
+        s.year?.let { o.put("ProductionYear", it) }
+        return o
+    }
+
+    fun season(s: Shows.Show, n: Int, ix: Shows.Index): JSONObject {
+        val es = s.seasons[n] ?: emptyList()
+        val id = s.seasonId(n)
+        return folderBase(id, Shows.seasonName(n), "Season", s.id)
+            .put("SortName", "%02d".format(n))
+            .put("IndexNumber", n)
+            .put("SeriesName", s.name)
+            .put("SeriesId", s.id)
+            .put("ChildCount", es.size)
+            .put("RecursiveItemCount", es.size)
+            .put("ImageTags", JSONObject().put("Primary", id))
+            .put("UserData", folderState(id, es.size, ix.unplayed(es)))
     }
 
     fun mediaSource(i: MediaDb.Item): JSONObject = JSONObject()

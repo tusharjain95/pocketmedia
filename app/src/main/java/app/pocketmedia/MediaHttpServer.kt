@@ -158,7 +158,9 @@ class MediaHttpServer(
             lp == "/items" -> json(Status.OK, items(q))
             lp == "/items/latest" -> json(Status.OK, latest(q))
             lp == "/items/resume" || lp == "/useritems/resume" -> json(Status.OK, resume(q))
-            lp == "/shows/nextup" || lp == "/shows/upcoming" -> json(Status.OK, dto.result(emptyList(), 0, 0))
+            lp == "/shows/nextup" -> json(Status.OK, nextUp(q))
+            lp == "/shows/upcoming" -> json(Status.OK, dto.result(emptyList(), 0, 0))
+            segs[0] == "shows" && segs.size >= 3 -> showsRoute(segs, q)
             lp == "/sessions" -> json(Status.OK, JSONArray())
             lp.startsWith("/sessions/") -> { sessionReport(lp, body); noContent() }
             segs[0] == "playingitems" -> { playingItems(segs, q, s.method); noContent() }
@@ -214,7 +216,7 @@ class MediaHttpServer(
         if (segs.size == 2) {
             val lib = prefs.folders.firstOrNull { dto.libId(it) == id }
             if (lib != null) return json(Status.OK, dto.library(lib))
-            val item = db.get(id) ?: return notFound()
+            val item = db.get(id) ?: return showJson(showsIndex(), id)?.let { json(Status.OK, it) } ?: notFound()
             return json(Status.OK, dto.item(item))
         }
         return when (segs[2]) {
@@ -252,8 +254,10 @@ class MediaHttpServer(
         val limit = q["limit"]?.toIntOrNull() ?: 0
 
         q["ids"]?.let { raw ->
-            val list = db.byIds(raw.split(',').filter { it.isNotBlank() }.map { Ids.clean(it) })
-            return dto.result(list.map { dto.item(it) }, list.size, 0)
+            val wanted = raw.split(',').filter { it.isNotBlank() }.map { Ids.clean(it) }
+            val ix by lazy { showsIndex() }
+            val out = wanted.mapNotNull { id -> db.get(id)?.let { dto.item(it) } ?: showJson(ix, id) }
+            return dto.result(out, out.size, 0)
         }
 
         val parent = q["parentid"]?.let { Ids.clean(it) }
@@ -270,24 +274,148 @@ class MediaHttpServer(
         if (types.contains("collectionfolder") || types == "folder") return views()
         if (parent == null && q["recursive"] != "true" && types.isEmpty() && media.isEmpty()) return views()
 
-        var kind: String? = null
-        if (types.isNotEmpty() || media.isNotEmpty()) {
-            val wantsAudio = types.contains("audio") || media == "audio"
-            val wantsVideo = types.contains("movie") || types.contains("video") || media == "video"
-            kind = when {
-                wantsAudio && !wantsVideo -> MediaTypes.AUDIO
-                wantsVideo && !wantsAudio -> MediaTypes.VIDEO
-                wantsAudio && wantsVideo -> null
-                else -> return empty // e.g. series/season/musicalbum: not supported
+        val isLib = parent == null || prefs.folders.any { dto.libId(it) == parent }
+        val ix by lazy { showsIndex() }
+
+        // Browsing inside a show (-> seasons) or a season (-> episodes).
+        if (!isLib) {
+            ix.show(parent!!)?.let { sh ->
+                return if (types.contains("episode")) pageOf(sh.entries.map { episodeJson(it) }, start, limit)
+                else pageOf(sh.seasons.keys.map { dto.season(sh, it, ix) }, start, limit)
             }
+            ix.season(parent)?.let { (sh, n) ->
+                return pageOf((sh.seasons[n] ?: emptyList()).map { episodeJson(it) }, start, limit)
+            }
+            return empty
         }
 
-        if (parent != null && prefs.folders.none { dto.libId(it) == parent }) return empty
+        val tset = types.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val explicit = tset.isNotEmpty() || media.isNotEmpty()
+        val recursive = q["recursive"] == "true"
+        val wantVideoFiles = media == "video" || "video" in tset
+        val wantSeries = if (explicit) "series" in tset else !recursive
+        val wantEpisode = if (explicit) "episode" in tset || wantVideoFiles else recursive
+        val wantMovie = if (explicit) "movie" in tset || wantVideoFiles else true
+        val wantAudio = if (explicit) "audio" in tset || media == "audio" else true
+        if (!wantSeries && !wantEpisode && !wantMovie && !wantAudio) return empty // season/album/...: not supported
 
-        val sortBy = q["sortby"] ?: ""
+        val sortBy = (q["sortby"] ?: "").lowercase()
         val desc = (q["sortorder"] ?: "").lowercase().startsWith("desc")
-        val (list, total) = db.query(parent, kind, q["searchterm"], sortBy, desc, start, limit, flags)
-        return dto.result(list.map { dto.item(it) }, total, start)
+
+        // Pure movie/audio listings and recursive "everything" keep the fast SQL path.
+        if (!wantSeries && wantEpisode == wantMovie) {
+            val kind = if (wantAudio && !(wantEpisode || wantMovie)) MediaTypes.AUDIO
+                else if (!wantAudio) MediaTypes.VIDEO else null
+            val (list, total) = db.query(parent, kind, q["searchterm"], q["sortby"] ?: "", desc, start, limit, flags)
+            return dto.result(list.map { dto.item(it) }, total, start)
+        }
+
+        class Cand(val id: String, val sort: String, val modified: Long, val played: Long, val series: Shows.Show?)
+        val cands = ArrayList<Cand>()
+        val term = q["searchterm"]?.lowercase()?.takeIf { it.isNotBlank() }
+        fun ok(name: String) = term == null || name.lowercase().contains(term)
+        fun lp(id: String) = ix.ud[id]?.lastPlayed ?: 0L
+        fun passes(id: String): Boolean {
+            val u = ix.ud[id]
+            if ("isplayed" in flags && u?.played != true) return false
+            if ("isunplayed" in flags && u?.played == true) return false
+            if ("isfavorite" in flags && u?.favorite != true) return false
+            if ("isresumable" in flags && !(u != null && u.ticks > 0 && !u.played)) return false
+            return true
+        }
+        if (wantSeries) ix.shows.filter { parent == null || it.lib == parent }.forEach { sh ->
+            val unplayed = ix.unplayed(sh.entries)
+            val okFlags = ("isplayed" !in flags || unplayed == 0) && ("isunplayed" !in flags || unplayed > 0) &&
+                "isfavorite" !in flags && "isresumable" !in flags
+            if (okFlags && ok(sh.name)) {
+                cands.add(Cand(sh.id, sh.name.lowercase(), sh.entries.maxOf { it.item.modified },
+                    sh.entries.maxOf { lp(it.item.id) }, sh))
+            }
+        }
+        if (wantEpisode) ix.shows.filter { parent == null || it.lib == parent }.forEach { sh ->
+            sh.entries.forEach { e ->
+                if (passes(e.item.id) && ok(e.item.title + " " + sh.name))
+                    cands.add(Cand(e.item.id, "${sh.name.lowercase()} %02d %04d".format(e.ep.season, e.ep.episode),
+                        e.item.modified, lp(e.item.id), null))
+            }
+        }
+        if (wantMovie) ix.loose.filter { parent == null || it.lib == parent }.forEach { l ->
+            if (passes(l.id) && ok(l.title)) cands.add(Cand(l.id, l.title.lowercase(), l.modified, lp(l.id), null))
+        }
+        if (wantAudio) {
+            val (au, _) = db.query(parent, MediaTypes.AUDIO, q["searchterm"], "", false, 0, 0, flags)
+            au.forEach { cands.add(Cand(it.id, it.title.lowercase(), it.modified, lp(it.id), null)) }
+        }
+        val cmp: Comparator<Cand> = when {
+            sortBy.contains("random") -> Comparator { _, _ -> 0 }
+            sortBy.contains("dateplayed") -> compareBy { it.played }
+            sortBy.contains("datecreated") || sortBy.contains("premieredate") -> compareBy { it.modified }
+            else -> compareBy { it.sort }
+        }
+        if (sortBy.contains("random")) cands.shuffle() else cands.sortWith(if (desc) cmp.reversed() else cmp)
+        val page = cands.drop(start).let { if (limit > 0) it.take(limit) else it }
+        val out = page.mapNotNull { c -> c.series?.let { dto.series(it, ix) } ?: db.get(c.id)?.let { dto.item(it) } }
+        return dto.result(out, cands.size, start)
+    }
+
+    private fun pageOf(all: List<JSONObject>, start: Int, limit: Int): JSONObject {
+        val page = all.drop(start).let { if (limit > 0) it.take(limit) else it }
+        return dto.result(page, all.size, start)
+    }
+
+    private fun showsIndex(): Shows.Index = Shows.build(db.lightVideos(null), db.userStates())
+
+    private fun episodeJson(e: Shows.Entry): JSONObject = dto.item(db.get(e.item.id)!!)
+
+    /** Series or season by id, or null. */
+    private fun showJson(ix: Shows.Index, id: String): JSONObject? =
+        ix.show(id)?.let { dto.series(it, ix) } ?: ix.season(id)?.let { (s, n) -> dto.season(s, n, ix) }
+
+    /** /Shows/{id}/Seasons and /Shows/{id}/Episodes */
+    private fun showsRoute(segs: List<String>, q: Map<String, String>): Response {
+        val ix = showsIndex()
+        val sh = ix.show(Ids.clean(segs[1])) ?: return json(Status.OK, dto.result(emptyList(), 0, 0))
+        val start = q["startindex"]?.toIntOrNull() ?: 0
+        val limit = q["limit"]?.toIntOrNull() ?: 0
+        return when (segs[2]) {
+            "seasons" -> json(Status.OK, pageOf(sh.seasons.keys.map { dto.season(sh, it, ix) }, start, limit))
+            "episodes" -> {
+                val seasonId = q["seasonid"]?.let { Ids.clean(it) }
+                val seasonNo = q["season"]?.toIntOrNull()
+                var es = sh.entries.filter {
+                    (seasonId == null || sh.seasonId(it.ep.season) == seasonId) &&
+                        (seasonNo == null || it.ep.season == seasonNo)
+                }
+                q["startitemid"]?.let { Ids.clean(it) }?.let { sid ->
+                    val i = es.indexOfFirst { it.item.id == sid }
+                    if (i > 0) es = es.drop(i)
+                }
+                json(Status.OK, pageOf(es.map { episodeJson(it) }, start, limit))
+            }
+            else -> notFound()
+        }
+    }
+
+    /** "Next up": the first unwatched episode after the most recently watched one, per show. */
+    private fun nextUp(q: Map<String, String>): JSONObject {
+        val ix = showsIndex()
+        val sid = q["seriesid"]?.let { Ids.clean(it) }
+        val parent = q["parentid"]?.let { Ids.clean(it) }
+        val skipResumable = q["enableresumable"] == "false"
+        val limit = q["limit"]?.toIntOrNull() ?: 24
+        val found = ArrayList<Pair<Long, Shows.Entry>>()
+        for (sh in ix.shows) {
+            if (sid != null && sh.id != sid) continue
+            if (parent != null && sid == null && sh.lib != parent && sh.id != parent) continue
+            val es = sh.entries
+            val last = es.indexOfLast { ix.played(it) }
+            if (last < 0 && sid == null) continue // home-screen "next up" only covers shows already started
+            val next = es.drop(last + 1).firstOrNull { !ix.played(it) } ?: continue
+            if (skipResumable && (ix.ud[next.item.id]?.ticks ?: 0L) > 0) continue
+            found.add((if (last >= 0) ix.ud[es[last].item.id]?.lastPlayed ?: 0L else 0L) to next)
+        }
+        val out = found.sortedByDescending { it.first }.take(limit).map { episodeJson(it.second) }
+        return dto.result(out, out.size, 0)
     }
 
     /** "Continue watching": items with a saved position that aren't finished. */
@@ -440,7 +568,8 @@ class MediaHttpServer(
     }
 
     private fun image(id: String): Response {
-        val f = thumbnail(id) ?: return notFound()
+        val real = if (db.get(id) == null) showsIndex().imageItem(id) ?: id else id
+        val f = thumbnail(real) ?: return notFound()
         val resp = NanoHTTPD.newFixedLengthResponse(Status.OK, "image/jpeg", FileInputStream(f), f.length())
         resp.addHeader("Cache-Control", "max-age=86400")
         return resp
