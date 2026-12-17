@@ -697,7 +697,7 @@ class MediaHttpServer(
 
     private fun params(s: IHTTPSession): Map<String, String> {
         val m = HashMap<String, String>()
-        for ((k, v) in s.parameters) if (v.isNotEmpty()) m[k.lowercase()] = v[0]
+        for ((k, v) in s.parameters) if (v.isNotEmpty()) m[k.lowercase()] = v.joinToString(",")
         return m
     }
 
