@@ -416,7 +416,12 @@ class MediaHttpServer(
             if (sid != null && sh.id != sid) continue
             if (parent != null && sid == null && sh.lib != parent && sh.id != parent) continue
             val es = sh.entries
-            val last = es.indexOfLast { ix.played(it) }
+            // Home screen: continue after the last episode finished. For one show (the player asking what
+            // comes after the episode on screen) go by the most recently touched episode, because the
+            // current one is not marked played until playback stops.
+            val last = if (sid == null) es.indexOfLast { ix.played(it) }
+            else es.indices.filter { (ix.ud[es[it].item.id]?.lastPlayed ?: 0L) > 0 }
+                .maxByOrNull { ix.ud[es[it].item.id]!!.lastPlayed } ?: -1
             if (last < 0 && sid == null) continue // home-screen "next up" only covers shows already started
             val next = es.drop(last + 1).firstOrNull { !ix.played(it) } ?: continue
             if (skipResumable && (ix.ud[next.item.id]?.ticks ?: 0L) > 0) continue
