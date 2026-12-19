@@ -11,6 +11,7 @@ class PocketApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        DiagLog.init(this)
         prefs = Prefs(this)
         db = MediaDb(this)
     }

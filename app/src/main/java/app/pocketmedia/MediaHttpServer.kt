@@ -50,6 +50,7 @@ class MediaHttpServer(
     private fun note(line: String) {
         reqLog.addLast(line)
         while (reqLog.size > 300) reqLog.pollFirst()
+        DiagLog.add(line.replace(Regex("^\\d\\d:\\d\\d:\\d\\d "), ""))
     }
 
     override fun serve(session: IHTTPSession): Response {
@@ -58,6 +59,7 @@ class MediaHttpServer(
             route(session)
         } catch (e: Exception) {
             Log.e(TAG, "request failed: ${session.uri}", e)
+            DiagLog.error("request ${session.method} ${session.uri}", e)
             note("EXCEPTION on ${session.uri}: $e")
             json(Status.INTERNAL_ERROR, JSONObject().put("error", e.message ?: "error"))
         }
@@ -560,7 +562,17 @@ class MediaHttpServer(
                 left -= n
             }
         }
-        val body = LimitedStream(fis, length) { try { pfd.close() } catch (e: IOException) { /* ignore */ } }
+        val t0 = System.currentTimeMillis()
+        val tag = "${item.name.take(40)} range=${start}-${start + length - 1}"
+        DiagLog.add("STREAM START $tag (file size $size)")
+        lateinit var body: LimitedStream
+        body = LimitedStream(fis, length) {
+            try { pfd.close() } catch (e: IOException) { /* ignore */ }
+            val sent = body.sent
+            val how = if (sent >= length) "completed" else "CLIENT STOPPED EARLY (${sent * 100 / maxOf(1, length)}%)"
+            DiagLog.add("STREAM END $tag sent=${sent shr 10}KB of ${length shr 10}KB in ${System.currentTimeMillis() - t0}ms: $how" +
+                (if (body.readError != null) " readError=${body.readError}" else ""))
+        }
         val status = if (range is RangeParser.Result.Ok) Status.PARTIAL_CONTENT else Status.OK
         val resp = NanoHTTPD.newFixedLengthResponse(status, item.mime, body, length)
         resp.addHeader("Accept-Ranges", "bytes")
@@ -722,6 +734,10 @@ class MediaHttpServer(
         private var remaining: Long,
         private val onClose: () -> Unit,
     ) : InputStream() {
+        private val total = remaining
+        val sent: Long get() = total - remaining
+        @Volatile var readError: String? = null
+
         override fun read(): Int {
             if (remaining <= 0) return -1
             val b = inner.read()
@@ -731,7 +747,11 @@ class MediaHttpServer(
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (remaining <= 0) return -1
-            val n = inner.read(b, off, minOf(len.toLong(), remaining).toInt())
+            val n = try {
+                inner.read(b, off, minOf(len.toLong(), remaining).toInt())
+            } catch (e: IOException) {
+                readError = e.toString(); throw e
+            }
             if (n > 0) remaining -= n
             return n
         }

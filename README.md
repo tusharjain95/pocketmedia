@@ -118,3 +118,11 @@ MIT. "Jellyfin" is a trademark of its respective owners; this project is indepen
   and (optionally) watch history to one JSON file. Import it on another device and clients that already
   signed in keep working. Internal-storage folders carry over; USB/SD folders must be re-added there
   (Android grants that access per device). The file contains your password, so keep it private.
+
+## Troubleshooting log
+
+Tap **Export diagnostic log** on the main screen and choose where to save the text file. It contains the device,
+battery, Wi-Fi and memory state, every request the server handled, when each video stream started and ended (and
+whether the client stopped early), scans, service lifecycle events, and a heartbeat line every minute. The previous
+session is included too, so a crash or kill is visible. It never contains the password or login tokens, but it does
+list file names and the phone's IP address.

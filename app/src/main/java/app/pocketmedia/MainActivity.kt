@@ -145,6 +145,10 @@ class MainActivity : Activity() {
             text = "Import settings from file"
             setOnClickListener { askImport() }
         })
+        root.addView(Button(this).apply {
+            text = "Export diagnostic log (for troubleshooting)"
+            setOnClickListener { exportLog() }
+        })
         root.addView(CheckBox(this).apply {
             text = "Start automatically on boot"
             isChecked = app.prefs.autoStart
@@ -230,6 +234,7 @@ class MainActivity : Activity() {
         when (requestCode) {
             REQ_EXPORT -> { data?.data?.let { writeExport(it) }; return }
             REQ_IMPORT -> { data?.data?.let { readImport(it) }; return }
+            REQ_LOG -> { data?.data?.let { writeLog(it) }; return }
         }
         if (requestCode != REQ_TREE) return
         val uri = data?.data ?: return
@@ -379,6 +384,33 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun exportLog() {
+        val name = "pocketmedia-log-" +
+            java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(i, REQ_LOG)
+        } catch (e: Exception) {
+            Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun writeLog(uri: Uri) {
+        Thread {
+            val msg = try {
+                val text = DiagLog.report(applicationContext, app.prefs, app.db)
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                "Log saved (${text.length / 1024} KB). It has no password, but does list your file names and IP."
+            } catch (e: Exception) {
+                "Log export failed: ${e.message}"
+            }
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
     private fun askImport() {
         AlertDialog.Builder(this)
             .setTitle("Import settings")
@@ -490,6 +522,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_TREE = 42
         private const val REQ_EXPORT = 43
+        private const val REQ_LOG = 45
         private const val REQ_IMPORT = 44
         private const val REQ_STORAGE = 2
     }

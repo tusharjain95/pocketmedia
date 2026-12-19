@@ -34,6 +34,7 @@ object Library {
                 } while (again.get())
             } catch (e: Exception) {
                 Log.e(TAG, "scan failed", e)
+                DiagLog.error("scan failed", e)
             } finally {
                 ScanState.running.set(false)
             }
@@ -65,11 +66,14 @@ class Scanner(private val ctx: Context, private val db: MediaDb, private val pre
 
     fun scanAll() {
         val folders = prefs.folders
+        val t0 = System.currentTimeMillis()
+        DiagLog.add("SCAN START (${folders.size} folder(s))")
         folders.forEach {
             if (it.uri.startsWith("file:")) scanFiles(it) else scanSaf(it)
         }
         db.deleteLibsNotIn(folders.map { Ids.md5(it.uri) })
         db.reconcileUserData()
+        DiagLog.add("SCAN DONE: ${ScanState.found} files seen in ${System.currentTimeMillis() - t0}ms")
     }
 
     /** Adds or refreshes one file in the index; unchanged files (same size + mtime) are not re-probed. */

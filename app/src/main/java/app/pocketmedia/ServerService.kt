@@ -42,6 +42,7 @@ class ServerService : Service() {
 
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DiagLog.add("SERVICE: start command action=${intent?.action ?: "start"} (flags=$flags)")
         when (intent?.action) {
             ACTION_STOP -> {
                 stopServer()
@@ -62,7 +63,23 @@ class ServerService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        DiagLog.add("SERVICE: app removed from recents (service keeps running)")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onLowMemory() {
+        DiagLog.add("SERVICE: system low-memory warning")
+        super.onLowMemory()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        DiagLog.add("SERVICE: trim memory level=$level")
+        super.onTrimMemory(level)
+    }
+
     override fun onDestroy() {
+        DiagLog.add("SERVICE DESTROYED")
         stopServer()
         super.onDestroy()
     }
@@ -76,6 +93,7 @@ class ServerService : Service() {
             http = MediaHttpServer(this, app.prefs, app.db).also { it.startServer() }
         } catch (e: IOException) {
             Log.e(TAG, "cannot start HTTP server (port in use?)", e)
+            DiagLog.error("cannot start HTTP server (port in use?)", e)
             running = false
             stopSelf()
             return
@@ -96,7 +114,9 @@ class ServerService : Service() {
 
         scheduler = Executors.newSingleThreadScheduledExecutor().also {
             it.scheduleWithFixedDelay({ Library.rescan() }, 0, 30, TimeUnit.MINUTES)
+            it.scheduleWithFixedDelay({ DiagLog.heartbeat(applicationContext) }, 0, 60, TimeUnit.SECONDS)
         }
+        DiagLog.add("SERVER STARTED on port ${app.prefs.port}")
         try {
             val f = IntentFilter().apply {
                 addAction(Intent.ACTION_MEDIA_MOUNTED)
