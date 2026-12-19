@@ -274,6 +274,12 @@ class MediaHttpServer(
         if (types.contains("collectionfolder") || types == "folder") return views()
         if (parent == null && q["recursive"] != "true" && types.isEmpty() && media.isEmpty()) return views()
 
+        // We have no backdrops or parental ratings. Real Jellyfin returns nothing for such filters, and
+        // the Android TV screensaver (Backdrop + hasParentalRating) otherwise re-queries in a tight loop.
+        if (q["hasparentalrating"] == "true" || (q["imagetypes"] ?: "").lowercase().let { it.contains("backdrop") && !it.contains("primary") }) {
+            return empty
+        }
+
         val isLib = parent == null || prefs.folders.any { dto.libId(it) == parent }
         val ix by lazy { showsIndex() }
 
