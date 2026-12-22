@@ -596,7 +596,7 @@ class MainActivity : Activity() {
         fun commit(newPassword: String) {
             p.serverName = name.text.toString()
             p.userName = user.text.toString()
-            p.setPassword(newPassword)
+            p.password = newPassword
             p.reportedVersion = ver.text.toString()
             val newPort = port.text.toString().toIntOrNull()
             if (newPort != null && newPort in 1024..65535) p.port = newPort

@@ -180,10 +180,10 @@ object Backup {
                 zip.closeEntry()
             }
         }
-        if (manifest == null) throw Failure("This file is not a PocketMedia backup (no manifest inside)")
+        val manifestText = manifest ?: throw Failure("This file is not a PocketMedia backup (no manifest inside)")
         if (!sawDb) throw Failure("This backup has no index inside")
         if (!sawConfig) throw Failure("This backup has no settings inside")
-        return manifest
+        return manifestText
     }
 
     private fun writeLimited(zip: ZipInputStream, target: File, max: Long) {

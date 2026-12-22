@@ -78,7 +78,7 @@ class Prefs(context: Context) {
      */
     var password: String
         get() = synchronized(secretLock) { resolve().second }
-        set(v) = setPassword(v)
+        set(v) = storePassword(v)
 
     val passwordState: PasswordState
         get() = synchronized(secretLock) { resolve().first }
@@ -92,7 +92,7 @@ class Prefs(context: Context) {
         get() = passwordState == PasswordState.LOCKED
 
     /** Stores [v] encrypted. Empty clears the password (open access on the network). */
-    fun setPassword(v: String) {
+    private fun storePassword(v: String) {
         synchronized(secretLock) {
             val sealed = if (v.isEmpty()) null else SecretBox.seal(v, cipher)
             val e = sp.edit().remove(KEY_PASSWORD_PLAIN)

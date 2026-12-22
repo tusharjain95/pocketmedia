@@ -63,7 +63,7 @@ class PreflightTest {
     @Test
     fun revokedStoragePermissionOnlyMattersForPlainPaths() {
         assertEquals(listOf(Preflight.Code.STORAGE_PERMISSION), codes(FakeEnv(storageMissing = true), folders = listOf(pathFolder)))
-        assertTrue("SAF folders don't need it", codes(FakeEnv(storageMissing = true), folders = listOf(safFolder)).isEmpty())
+        assertTrue("SAF folders don't need it", codes(FakeEnv(storageMissing = true, granted = setOf(safFolder.uri)), folders = listOf(safFolder)).isEmpty())
         assertTrue("no folders at all is fine", codes(FakeEnv(storageMissing = true)).isEmpty())
     }
 
