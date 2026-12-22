@@ -208,7 +208,7 @@ class ServerService : Service() {
             val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, PROBLEM_CHANNEL) else Notification.Builder(this)
             b.setContentTitle(getString(R.string.app_name) + ": " + primary.title)
                 .setContentText(primary.message)
-                .setStyle(Notification.Builder.BigTextStyle().bigText(text))
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentIntent(open)
                 .setAutoCancel(true)
