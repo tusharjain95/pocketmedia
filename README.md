@@ -117,7 +117,58 @@ MIT. "Jellyfin" is a trademark of its respective owners; this project is indepen
 - **Export / Import settings** (main screen): saves server name, login, port, folders, the server identity
   and (optionally) watch history to one JSON file. Import it on another device and clients that already
   signed in keep working. Internal-storage folders carry over; USB/SD folders must be re-added there
-  (Android grants that access per device). The file contains your password, so keep it private.
+  (Android grants that access per device). The password is **not** in this file, so set it again after
+  importing (a file exported by an older version still imports, its password is ignored).
+
+## Backup and restore
+
+**Back up everything** on the main screen writes one `.pmbackup` file with the SQLite index (which is also the
+watch history) and the server settings. Media files are not copied; a rescan rebuilds the index from the folders.
+
+**Restore from backup** checks before it changes anything:
+
+1. the archive is unpacked into a staging directory and compared against the SHA-256 checksums it carries,
+2. `PRAGMA integrity_check` runs on the staged index, plus a check that the tables and columns are the ones
+   this version queries,
+3. the settings in the archive are parsed but not applied yet,
+4. the live index is copied to `media.db.rollback` and the current settings are snapshotted,
+5. only then is the staged index swapped in, and the swapped-in file is checked again,
+6. any failure puts the previous index and settings back.
+
+So a backup that is truncated, damaged, or from a newer version leaves the app exactly as it was. A restore that
+succeeds keeps the index it replaced as `media.db.rollback` next to `media.db`. Restore is refused while a library
+scan is running. If the process is killed in the middle of a restore, the settings may already be the restored ones
+while the index is not; running the restore again finishes the job.
+
+No SQLite schema change was needed for any of this: the backup carries the same two tables and the same
+`user_version`, and the app's own database version is unchanged.
+
+## Password storage
+
+The server password is encrypted with an AES-256-GCM key that lives in the Android Keystore and cannot be
+extracted from the device (on Android 5.0/5.1, where the Keystore has no AES key API, it uses an RSA-2048
+Keystore key instead). It is never written to an export or a backup, and never to the diagnostic log.
+
+An install that already had a plain password in preferences encrypts it on the first start after the update, so
+it keeps working with no action. If the Keystore key is gone - a phone restored from a backup, the app's data
+restored onto another device, or a change to the screen lock - the password cannot be decrypted. The app then
+keeps the server **off** and says so, with a prompt in **Server settings** to type a new password (or clear it).
+It never silently falls back to open access, and it never locks you out: the app itself is the recovery path.
+On a device where the Keystore is unusable (for example a very old phone with a broken keystore), the password is
+kept in preferences as before rather than refusing to save it; that is logged, and it still never leaves the device.
+
+## Pre-flight checks
+
+Starting the server first checks the things that make a start impossible, and reports each one by name in the app
+and in a notification instead of stopping silently:
+
+| Check | What you see |
+| --- | --- |
+| Free storage under 50 MB | the free and required amount, and to free up space |
+| Port already in use | the port number, and to close the other app or change the port in settings |
+| Storage permission revoked | that "All files access" must be re-granted |
+| SAF folder grant lost | which folder, and to re-add it (USB unplugged, SD card removed) |
+| Password can't be unlocked | to set a new password in settings |
 
 ## Troubleshooting log
 

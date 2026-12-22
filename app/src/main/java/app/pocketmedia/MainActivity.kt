@@ -146,6 +146,14 @@ class MainActivity : Activity() {
             setOnClickListener { askImport() }
         })
         root.addView(Button(this).apply {
+            text = "Back up everything (index + watch state)"
+            setOnClickListener { askBackup() }
+        })
+        root.addView(Button(this).apply {
+            text = "Restore from backup"
+            setOnClickListener { askRestore() }
+        })
+        root.addView(Button(this).apply {
             text = "Export diagnostic log (for troubleshooting)"
             setOnClickListener { exportLog() }
         })
@@ -170,9 +178,11 @@ class MainActivity : Activity() {
         val port = app.prefs.port
         val url = if (ip != null) "http://$ip:$port" else null
 
+        val problem = app.prefs.lastStartProblem
         statusView.text = when {
             running && url != null -> "Server running\n$url\n\nIn a Jellyfin app, pick this server from the discovered list or enter the address above."
             running -> "Server running, but no Wi-Fi/LAN address found. Connect to a network or enable the hotspot."
+            problem.isNotEmpty() -> "Server stopped\n\n$problem"
             else -> "Server stopped"
         }
         toggleBtn.text = if (running) "Stop server" else "Start server"
@@ -235,6 +245,8 @@ class MainActivity : Activity() {
             REQ_EXPORT -> { data?.data?.let { writeExport(it) }; return }
             REQ_IMPORT -> { data?.data?.let { readImport(it) }; return }
             REQ_LOG -> { data?.data?.let { writeLog(it) }; return }
+            REQ_BACKUP -> { data?.data?.let { writeBackup(it) }; return }
+            REQ_RESTORE -> { data?.data?.let { readRestore(it) }; return }
         }
         if (requestCode != REQ_TREE) return
         val uri = data?.data ?: return
@@ -254,12 +266,7 @@ class MainActivity : Activity() {
 
     // ---- "All files access" mode: plain paths, in-app folder browser ------------------
 
-    private fun hasAllFiles(): Boolean = when {
-        Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
-        Build.VERSION.SDK_INT >= 23 ->
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        else -> true
-    }
+    private fun hasAllFiles(): Boolean = Preflight.hasAllFilesAccess(this)
 
     private fun addInternalFolder() {
         if (hasAllFiles()) {
@@ -344,9 +351,9 @@ class MainActivity : Activity() {
     private fun askExport() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
         box.addView(TextView(this).apply {
-            text = "Saves server name, user, password, port, folders and the server identity. Clients that " +
-                "already signed in keep working on the other device after you import. Keep this file private: " +
-                "it contains your password."
+            text = "Saves server name, user, port, folders and the server identity. Clients that " +
+                "already signed in keep working on the other device after you import. Your password is not in " +
+                "this file: it stays encrypted on this device, so set it again after importing."
             textSize = 13f
         })
         val watch = CheckBox(this).apply { text = "Include watch history"; isChecked = true }
@@ -381,6 +388,92 @@ class MainActivity : Activity() {
                 "Export failed: ${e.message}"
             }
             runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
+    // ---- full backup (index + watch state) and checked restore ---------------------------
+
+    private fun askBackup() {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_TITLE, "pocketmedia-backup-$stamp.${Backup.EXTENSION}")
+        try {
+            startActivityForResult(i, REQ_BACKUP)
+        } catch (e: Exception) {
+            Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun writeBackup(uri: Uri) {
+        Thread {
+            val msg = try {
+                val version = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+                } catch (e: Exception) {
+                    ""
+                }
+                contentResolver.openOutputStream(uri, "w")!!.use { out ->
+                    Backup.write(applicationContext, app.prefs, app.db, out, version)
+                }
+                "Backup saved (index, watch history and settings)"
+            } catch (e: Exception) {
+                "Backup failed: ${e.message}"
+            }
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
+    private fun askRestore() {
+        AlertDialog.Builder(this)
+            .setTitle("Restore from backup")
+            .setMessage(
+                "This replaces the media index and watch history on this device with the ones in the backup, and " +
+                    "applies the settings in it. The backup is checked first, and the current index is kept as " +
+                    "media.db.rollback, so a backup that fails its checks changes nothing."
+            )
+            .setPositiveButton("Choose file") { _, _ ->
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                try {
+                    startActivityForResult(i, REQ_RESTORE)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "No file picker available on this device", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun readRestore(uri: Uri) {
+        if (ScanState.scanning) {
+            Toast.makeText(this, "A library scan is running. Try again when it finishes.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val wasRunning = ServerService.running
+        Thread {
+            if (wasRunning) {
+                ServerService.stop(this)
+                val deadline = System.currentTimeMillis() + 5000
+                while (ServerService.running && System.currentTimeMillis() < deadline) {
+                    try { Thread.sleep(100) } catch (e: InterruptedException) { break }
+                }
+            }
+            val outcome = try {
+                contentResolver.openInputStream(uri)!!.use { Backup.restore(applicationContext, app.prefs, app.db, it) }
+            } catch (e: Exception) {
+                Backup.Outcome(false, "Could not read the file: ${e.message}")
+            }
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle(if (outcome.ok) "Restore finished" else "Restore failed")
+                    .setMessage(outcome.message)
+                    .setPositiveButton("OK", null)
+                    .show()
+                if (outcome.ok) Library.rescan()
+                if (wasRunning) ServerService.start(this)
+                refresh()
+            }
         }.start()
     }
 
@@ -442,6 +535,11 @@ class MainActivity : Activity() {
                 if (r.serverApplied) sb.append("Server settings applied.\n")
                 sb.append("${r.foldersAdded} folder(s) added.\n")
                 if (r.watchApplied > 0) sb.append("${r.watchApplied} watch record(s) imported.\n")
+                if (r.passwordInFileIgnored) {
+                    sb.append("\nThat file is from an older version and holds a password in clear text. It was not " +
+                        "imported: this device keeps its own password. Delete the old file, and set the password " +
+                        "again here if this is a new device.\n")
+                }
                 if (r.hasFileFolders && !hasAllFiles()) {
                     sb.append("\nInternal-storage folders need \"All files access\": tap \"Add internal folder\" once to grant it.\n")
                 }
@@ -481,23 +579,49 @@ class MainActivity : Activity() {
         }
         val name = field("Server name", p.serverName)
         val user = field("Username", p.userName)
-        val pass = field("Password (empty = open on your network)", p.password,
+        val locked = p.passwordLocked
+        if (locked) {
+            box.addView(TextView(this).apply {
+                text = "The saved password can't be unlocked on this device. That happens after a phone restore, or " +
+                    "when the screen lock is changed. Type a new password below, or clear it to allow open access."
+                textSize = 13f
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        val pass = field("Password (empty = open on your network)", if (locked) "" else p.password,
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val port = field("Port", p.port.toString(), InputType.TYPE_CLASS_NUMBER)
         val ver = field("Reported Jellyfin version (advanced, e.g. 12.99.0)", p.reportedVersion)
 
+        fun commit(newPassword: String) {
+            p.serverName = name.text.toString()
+            p.userName = user.text.toString()
+            p.setPassword(newPassword)
+            p.reportedVersion = ver.text.toString()
+            val newPort = port.text.toString().toIntOrNull()
+            if (newPort != null && newPort in 1024..65535) p.port = newPort
+            if (ServerService.running) ServerService.restart(this)
+            refresh()
+        }
+
         AlertDialog.Builder(this)
             .setTitle("Server settings")
             .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                p.serverName = name.text.toString()
-                p.userName = user.text.toString()
-                p.password = pass.text.toString()
-                p.reportedVersion = ver.text.toString()
-                val newPort = port.text.toString().toIntOrNull()
-                if (newPort != null && newPort in 1024..65535) p.port = newPort
-                if (ServerService.running) ServerService.restart(this)
-                refresh()
+            .setPositiveButton(if (locked) "Set password" else "Save") { _, _ ->
+                val typed = pass.text.toString()
+                if (locked && typed.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Remove the password?")
+                        .setMessage(
+                            "The server will then accept anyone on your network without a password. " +
+                                "Tap \"Keep password\" and type one to stay protected."
+                        )
+                        .setPositiveButton("Remove password") { _, _ -> commit("") }
+                        .setNegativeButton("Keep password", null)
+                        .show()
+                } else {
+                    commit(typed)
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -524,6 +648,8 @@ class MainActivity : Activity() {
         private const val REQ_EXPORT = 43
         private const val REQ_LOG = 45
         private const val REQ_IMPORT = 44
+        private const val REQ_BACKUP = 46
+        private const val REQ_RESTORE = 47
         private const val REQ_STORAGE = 2
     }
 }

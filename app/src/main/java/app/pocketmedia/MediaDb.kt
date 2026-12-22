@@ -5,9 +5,10 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
 
 /** Tiny SQLite index of scanned media. No Room/kapt to keep the build and APK small. */
-class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db", null, 2) {
+class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, SCHEMA_VERSION) {
 
     data class Item(
         val id: String,
@@ -39,24 +40,12 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
     )
 
     private fun createUserData(db: SQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS userdata (" +
-                "id TEXT PRIMARY KEY, uname TEXT NOT NULL DEFAULT '', usize INTEGER NOT NULL DEFAULT 0, " +
-                "ticks INTEGER NOT NULL DEFAULT 0, play_count INTEGER NOT NULL DEFAULT 0, " +
-                "played INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, " +
-                "last_played INTEGER NOT NULL DEFAULT 0)"
-        )
+        db.execSQL("CREATE TABLE IF NOT EXISTS userdata ($USERDATA_DDL)")
     }
 
     override fun onCreate(db: SQLiteDatabase) {
         createUserData(db)
-        db.execSQL(
-            "CREATE TABLE items (" +
-                "id TEXT PRIMARY KEY, lib TEXT NOT NULL, uri TEXT NOT NULL, name TEXT NOT NULL, " +
-                "title TEXT NOT NULL, container TEXT NOT NULL, mime TEXT NOT NULL, kind TEXT NOT NULL, " +
-                "size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, " +
-                "height INTEGER NOT NULL, streams TEXT NOT NULL, modified INTEGER NOT NULL)"
-        )
+        db.execSQL("CREATE TABLE items ($ITEMS_DDL)")
         db.execSQL("CREATE INDEX idx_items_lib ON items(lib)")
     }
 
@@ -306,9 +295,102 @@ class MediaDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "media.db
         all.filter { it !in libs }.forEach { db.delete("items", "lib = ?", arrayOf(it)) }
     }
 
+    // ---- backup / restore ------------------------------------------------------------
+
+    fun dbFile(ctx: Context): File = ctx.getDatabasePath(DB_NAME)
+
+    /** Where the last restore put the index it replaced, so a bad restore can be undone by hand. */
+    fun rollbackFile(ctx: Context): File = File(dbFile(ctx).parentFile, "$DB_NAME.rollback")
+
+    /**
+     * Writes a self-contained copy of the index to [target]: same tables, same columns, same
+     * `user_version`, so the copy opens as this database rather than as a brand-new one.
+     * Uses the live connection, so the copy is consistent even while a scan is writing.
+     */
+    @Synchronized
+    fun exportTo(target: File) {
+        target.parentFile?.mkdirs()
+        target.delete()
+        val db = writableDatabase
+        try { db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() } } catch (e: Exception) { /* not in WAL mode */ }
+        db.execSQL("ATTACH DATABASE ? AS bk", arrayOf(target.absolutePath))
+        try {
+            db.beginTransaction()
+            try {
+                db.execSQL("CREATE TABLE bk.items ($ITEMS_DDL)")
+                db.execSQL("INSERT INTO bk.items SELECT $COLS FROM items")
+                db.execSQL("CREATE TABLE bk.userdata ($USERDATA_DDL)")
+                db.execSQL("INSERT INTO bk.userdata SELECT $UD_COLS FROM userdata")
+                db.execSQL("CREATE INDEX bk.idx_items_lib ON items(lib)")
+                db.execSQL("PRAGMA bk.user_version = $SCHEMA_VERSION")
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } finally {
+            try { db.execSQL("DETACH DATABASE bk") } catch (e: Exception) { /* ignore */ }
+        }
+    }
+
+    /**
+     * Null when [f] is a healthy PocketMedia index, otherwise a readable reason. Runs SQLite's own
+     * `PRAGMA integrity_check`, then confirms the tables and columns this app queries are there.
+     */
+    fun integrityProblem(f: File): String? {
+        if (!f.isFile || f.length() == 0L) return "the index file in the backup is empty"
+        var db: SQLiteDatabase? = null
+        try {
+            db = SQLiteDatabase.openDatabase(f.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+            val result = db.rawQuery("PRAGMA integrity_check", null).use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+            if (result != "ok") return "the index failed its integrity check" + if (result.isNullOrBlank()) "" else " ($result)"
+            val version = db.rawQuery("PRAGMA user_version", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (version > SCHEMA_VERSION) return "the backup was made by a newer version of PocketMedia"
+            val tables = db.rawQuery(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('items','userdata')", null
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (tables < 2) return "the backup is missing the media index tables"
+            db.rawQuery("SELECT $COLS FROM items LIMIT 1", null).use { it.moveToFirst() }
+            db.rawQuery("SELECT $UD_COLS FROM userdata LIMIT 1", null).use { it.moveToFirst() }
+            return null
+        } catch (e: Exception) {
+            return "the index can't be read: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            try { db?.close() } catch (e: Exception) { /* ignore */ }
+        }
+    }
+
+    /** Closes the live connection so the file can be replaced on disk. */
+    @Synchronized
+    fun closeForSwap() = close()
+
+    /** Reopens after a swap and proves the new file answers a real query. Throws if it doesn't. */
+    @Synchronized
+    fun reopenAfterSwap() {
+        readableDatabase.rawQuery("SELECT count(*) FROM items", null).use { it.moveToFirst() }
+    }
+
     companion object {
+        const val DB_NAME = "media.db"
+
+        /** Kept in step with the SQLiteOpenHelper version; a backup carries it so a newer index is not restored into an older app. */
+        const val SCHEMA_VERSION = 2
+
         private const val UD_COLS = "id, uname, usize, ticks, play_count, played, favorite, last_played"
         private const val COLS =
             "id, lib, uri, name, title, container, mime, kind, size, duration, width, height, streams, modified"
+
+        private const val USERDATA_DDL =
+            "id TEXT PRIMARY KEY, uname TEXT NOT NULL DEFAULT '', usize INTEGER NOT NULL DEFAULT 0, " +
+                "ticks INTEGER NOT NULL DEFAULT 0, play_count INTEGER NOT NULL DEFAULT 0, " +
+                "played INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, " +
+                "last_played INTEGER NOT NULL DEFAULT 0"
+
+        private const val ITEMS_DDL =
+            "id TEXT PRIMARY KEY, lib TEXT NOT NULL, uri TEXT NOT NULL, name TEXT NOT NULL, " +
+                "title TEXT NOT NULL, container TEXT NOT NULL, mime TEXT NOT NULL, kind TEXT NOT NULL, " +
+                "size INTEGER NOT NULL, duration INTEGER NOT NULL, width INTEGER NOT NULL, " +
+                "height INTEGER NOT NULL, streams TEXT NOT NULL, modified INTEGER NOT NULL"
     }
 }

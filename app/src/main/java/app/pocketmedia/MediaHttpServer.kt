@@ -490,6 +490,15 @@ class MediaHttpServer(
     // ---------------------------------------------------------------- auth
 
     private fun authenticate(body: String?): Response {
+        // Defensive: the pre-flight check keeps the server from starting in this state, so this is only
+        // reachable if something started it anyway. Never fall through to open access.
+        if (prefs.passwordLocked) {
+            note("login refused: the stored password cannot be unlocked on this device")
+            return json(
+                Status.UNAUTHORIZED,
+                JSONObject().put("error", "The server password can't be unlocked on this device; set it again in the PocketMedia app")
+            )
+        }
         val b = try { JSONObject(body ?: "{}") } catch (e: Exception) { JSONObject() }
         val name = b.optString("Username", "")
         val pw = b.optString("Pw", b.optString("Password", ""))
@@ -510,6 +519,7 @@ class MediaHttpServer(
     }
 
     private fun authorized(s: IHTTPSession, q: Map<String, String>): Boolean {
+        if (prefs.passwordLocked) return false
         if (prefs.password.isEmpty()) return true
         val h = s.headers
         var token = h["x-emby-token"] ?: h["x-mediabrowser-token"] ?: q["api_key"] ?: q["apikey"]

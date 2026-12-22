@@ -89,13 +89,32 @@ class ServerService : Service() {
     @Suppress("DEPRECATION")
     private fun startServer() {
         val app = PocketApp.instance
+        val issues = Preflight.check(
+            Preflight.AndroidEnv(this, app.prefs),
+            app.prefs.port,
+            app.prefs.folders.map { Preflight.Folder(it.uri, it.name) },
+        )
+        if (issues.isNotEmpty()) {
+            refuseStart(issues)
+            return
+        }
+        lastProblem = null
+        app.prefs.lastStartProblem = ""
         try {
             http = MediaHttpServer(this, app.prefs, app.db).also { it.startServer() }
         } catch (e: IOException) {
-            Log.e(TAG, "cannot start HTTP server (port in use?)", e)
-            DiagLog.error("cannot start HTTP server (port in use?)", e)
-            running = false
-            stopSelf()
+            Log.e(TAG, "cannot start HTTP server", e)
+            DiagLog.error("cannot start HTTP server", e)
+            refuseStart(
+                listOf(
+                    Preflight.Issue(
+                        Preflight.Code.PORT_IN_USE,
+                        "Port ${app.prefs.port} is in use",
+                        "The server could not take port ${app.prefs.port}: another app grabbed it first. Close that app, " +
+                            "or change the port in Server settings, then tap Start server again.",
+                    )
+                )
+            )
             return
         }
         discovery = Discovery(app.prefs).also { it.isDaemon = true; it.start() }
@@ -150,6 +169,55 @@ class ServerService : Service() {
         }
     }
 
+    /**
+     * Stops a start that cannot work and leaves the reason where the UI and the notification shade
+     * can both show it, instead of the old silent stopSelf().
+     */
+    private fun refuseStart(issues: List<Preflight.Issue>) {
+        val primary = issues.first()
+        lastProblem = primary
+        val all = buildString {
+            append(primary.title).append(". ").append(primary.message)
+            issues.drop(1).forEach { append("\n\n").append(it.title).append(". ").append(it.message) }
+        }
+        PocketApp.instance.prefs.lastStartProblem = all
+        running = false
+        issues.forEach { DiagLog.add("START REFUSED (${it.code}): ${it.message}") }
+        try { stopForeground(true) } catch (e: Exception) { /* ignore */ }
+        postProblemNotification(primary, issues)
+        stopSelf()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun postProblemNotification(primary: Preflight.Issue, issues: List<Preflight.Issue>) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(
+                    NotificationChannel(PROBLEM_CHANNEL, getString(R.string.channel_problems), NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val immutable = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            val open = PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or immutable
+            )
+            val text = buildString {
+                append(primary.message)
+                issues.drop(1).forEach { append("\n\n").append(it.title).append(". ").append(it.message) }
+            }
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, PROBLEM_CHANNEL) else Notification.Builder(this)
+            b.setContentTitle(getString(R.string.app_name) + ": " + primary.title)
+                .setContentText(primary.message)
+                .setStyle(Notification.Builder.BigTextStyle().bigText(text))
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+            nm.notify(NOTIF_PROBLEM_ID, b.build())
+        } catch (e: Exception) {
+            DiagLog.error("could not post the problem notification", e)
+        }
+    }
+
     private fun enterForeground() {
         val n = buildNotification()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -190,11 +258,18 @@ class ServerService : Service() {
         const val ACTION_STOP = "app.pocketmedia.STOP"
         const val ACTION_RESTART = "app.pocketmedia.RESTART"
         private const val CHANNEL = "server"
+        private const val PROBLEM_CHANNEL = "problems"
         private const val NOTIF_ID = 1
+        private const val NOTIF_PROBLEM_ID = 2
         private const val TAG = "ServerService"
 
         @Volatile
         var running = false
+            private set
+
+        /** Why the last start attempt was refused; null after a start that worked. */
+        @Volatile
+        var lastProblem: Preflight.Issue? = null
             private set
 
         fun start(ctx: Context) = launch(ctx, null)

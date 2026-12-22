@@ -8,6 +8,12 @@ import org.json.JSONObject
  * Export/import of server settings (and optionally watch history) as one JSON file, so a second
  * device can be set up in seconds and clients keep working: the file carries the server id and the
  * login-token secret, so clients that already signed in don't need to reconnect.
+ *
+ * The password is deliberately not part of this file. It is stored encrypted with a key that never
+ * leaves the device (see [Prefs]), and a settings file gets copied around and mailed, so writing it
+ * there would undo that. An install that imports a file has no password until one is set in the app,
+ * which is the same state as a fresh install; exports from older versions still import fine, their
+ * password field is ignored.
  */
 object ConfigIo {
     const val FORMAT = "pocketmedia-config"
@@ -20,10 +26,10 @@ object ConfigIo {
             .put("serverName", prefs.serverName)
             .put("port", prefs.port)
             .put("userName", prefs.userName)
-            .put("password", prefs.password)
             .put("tokenSecret", prefs.tokenSecret)
             .put("reportedVersion", prefs.reportedVersion)
             .put("autoStart", prefs.autoStart)
+            .put("passwordIncluded", false)
         val folders = JSONArray()
         prefs.folders.forEach { folders.put(JSONObject().put("uri", it.uri).put("name", it.name)) }
         val root = JSONObject()
@@ -54,24 +60,25 @@ object ConfigIo {
         val foldersNeedingAccess: List<String>,
         val hasFileFolders: Boolean,
         val watchApplied: Int,
+        /** The file was made by an older version and still carried a password; it was not applied. */
+        val passwordInFileIgnored: Boolean = false,
     )
 
     /** Throws IllegalArgumentException with a readable message if the file isn't a PocketMedia export. */
     fun import(ctx: Context, prefs: Prefs, db: MediaDb, text: String): Result {
-        val root = try { JSONObject(text) } catch (e: Exception) {
-            throw IllegalArgumentException("This isn't a valid settings file")
-        }
-        require(root.optString("format") == FORMAT) { "This isn't a PocketMedia settings file" }
-        require(root.optInt("version", 0) in 1..VERSION) { "This file comes from a newer version of PocketMedia" }
+        val root = parse(text)
 
         var serverApplied = false
+        var passwordIgnored = false
         root.optJSONObject("server")?.let { sv ->
             val sid = sv.optString("serverId", "")
             val secret = sv.optString("tokenSecret", "")
             if (HEX32.matches(sid) && secret.isNotEmpty()) prefs.restoreIdentity(sid, secret)
             if (sv.has("serverName")) prefs.serverName = sv.optString("serverName")
             if (sv.has("userName")) prefs.userName = sv.optString("userName")
-            if (sv.has("password")) prefs.password = sv.optString("password")
+            // Older exports carry the password in clear. Ignoring it (rather than importing it) keeps
+            // the file from being a way to set a password, and keeps this device's own password intact.
+            if (sv.has("password")) passwordIgnored = true
             if (sv.has("reportedVersion")) prefs.reportedVersion = sv.optString("reportedVersion")
             val port = sv.optInt("port", 0)
             if (port in 1024..65535) prefs.port = port
@@ -119,6 +126,16 @@ object ConfigIo {
             }
             watchApplied = db.importUserData(list)
         }
-        return Result(serverApplied, added, needAccess, anyFile, watchApplied)
+        return Result(serverApplied, added, needAccess, anyFile, watchApplied, passwordIgnored)
+    }
+
+    /** Validates without applying anything: same errors [import] raises, no side effects. */
+    fun parse(text: String): JSONObject {
+        val root = try { JSONObject(text) } catch (e: Exception) {
+            throw IllegalArgumentException("This isn't a valid settings file")
+        }
+        require(root.optString("format") == FORMAT) { "This isn't a PocketMedia settings file" }
+        require(root.optInt("version", 0) in 1..VERSION) { "This file comes from a newer version of PocketMedia" }
+        return root
     }
 }

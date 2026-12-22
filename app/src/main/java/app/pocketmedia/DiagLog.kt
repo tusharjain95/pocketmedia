@@ -142,8 +142,13 @@ object DiagLog {
         sb.append("device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.SUPPORTED_ABIS.joinToString()}\n")
         sb.append("now: ${env(ctx)}\n")
         if (Build.VERSION.SDK_INT >= 30) sb.append("allFilesAccess: ${Environment.isExternalStorageManager()}\n")
+        val pwState = when (prefs.passwordState) {
+            Prefs.PasswordState.NONE -> "none"
+            Prefs.PasswordState.SET -> "set"
+            Prefs.PasswordState.LOCKED -> "locked (keystore key lost)"
+        }
         sb.append("server: running=${ServerService.running} port=${prefs.port} name='${prefs.serverName}' " +
-            "reportedVersion=${prefs.reportedVersion} user='${prefs.userName}' password=${if (prefs.password.isEmpty()) "none" else "set"} autoStart=${prefs.autoStart}\n")
+            "reportedVersion=${prefs.reportedVersion} user='${prefs.userName}' password=$pwState autoStart=${prefs.autoStart}\n")
         sb.append("scan: running=${ScanState.running.get()} found=${ScanState.found}\n")
         try {
             val vids = db.lightVideos(null)
