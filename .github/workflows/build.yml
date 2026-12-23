@@ -51,29 +51,43 @@ jobs:
           find "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web" -name '*.map' -delete
           du -sh "$GITHUB_WORKSPACE/app/src/main/assets/jellyfin-web"
 
-      # Optional: override the committed sideload key with your own private key (see README).
-      - name: Decode signing keystore (optional)
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          fi
-
       - name: Test and build release APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           VERSION="0.1.${GITHUB_RUN_NUMBER}"
           gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease \
             -PversionName="$VERSION" -PversionCode="$GITHUB_RUN_NUMBER"
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/PocketMedia-$VERSION.apk"
-          cp app/build/outputs/apk/release/app-release.apk dist/PocketMedia.apk
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # The committed signing key is gone, so there is no fallback: without these secrets the build
+      # fails instead of publishing an APK signed by something else. Fork pull requests get no
+      # secrets, so they only run the tests and the unsigned build above.
+      - name: Sign release APK
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          UPLOAD_KEYSTORE_B64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+          LEGACY_KEYSTORE_B64: ${{ secrets.LEGACY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for v in UPLOAD_KEYSTORE_B64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS UPLOAD_KEY_PASSWORD LEGACY_KEYSTORE_B64; do
+            [ -n "${!v:-}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing - see README, Signing. There is no fallback key any more."
+            exit 1
+          fi
+          echo "$UPLOAD_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          echo "$LEGACY_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/legacy.jks"
+          export UPLOAD_KEYSTORE_FILE="$RUNNER_TEMP/upload.jks"
+          export LEGACY_KEYSTORE_FILE="$RUNNER_TEMP/legacy.jks"
+          bash signing/sign-release.sh \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            "dist/PocketMedia-${VERSION}.apk"
+          cp "dist/PocketMedia-${VERSION}.apk" dist/PocketMedia.apk
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

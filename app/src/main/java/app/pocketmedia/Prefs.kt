@@ -15,6 +15,7 @@ class Prefs(context: Context) {
     private val secretLock = Any()
 
     @Volatile private var cachedPassword: String? = null
+    @Volatile private var cachedTokenSecret: String? = null
     @Volatile private var cachedState: PasswordState? = null
 
     data class Folder(val uri: String, val name: String)
@@ -37,22 +38,53 @@ class Prefs(context: Context) {
             return id
         }
 
-    /** Random per-install secret used to derive login tokens that survive server restarts. */
+    /**
+     * Random per-install secret used to derive login tokens that survive server restarts.
+     *
+     * Stored under Keystore encryption like the password, so it is not readable from a copy of the
+     * preferences file. A settings file still carries it in clear, on purpose: importing that file on
+     * another device is how existing client logins keep working.
+     */
     val tokenSecret: String
         @Synchronized get() {
-            var v = sp.getString("tokenSecret", null)
-            if (v == null) {
+            cachedTokenSecret?.let { return it }
+            val sealed = sp.getString(KEY_TOKEN_SECRET_SEALED, null)
+            if (sealed != null) {
+                val plain = SecretBox.open(sealed, cipher)
+                if (!plain.isNullOrEmpty()) {
+                    cachedTokenSecret = plain
+                    return plain
+                }
+                // Keystore key gone: fall through and make a new secret rather than run without one.
+                DiagLog.add("SECRETS: token secret could not be unlocked; issuing a new one (clients sign in again)")
+            }
+            val legacy = sp.getString(KEY_TOKEN_SECRET_PLAIN, null)
+            val value = if (!legacy.isNullOrEmpty()) legacy else {
                 val b = ByteArray(32)
                 java.security.SecureRandom().nextBytes(b)
-                v = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                sp.edit().putString("tokenSecret", v).apply()
+                b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
             }
-            return v
+            storeTokenSecret(value)
+            cachedTokenSecret = value
+            return value
         }
+
+    /** Seals [v] when the Keystore works, and keeps it in plain preferences when it does not. */
+    private fun storeTokenSecret(v: String) {
+        val sealed = SecretBox.seal(v, cipher)
+        if (sealed != null) {
+            sp.edit().putString(KEY_TOKEN_SECRET_SEALED, sealed).remove(KEY_TOKEN_SECRET_PLAIN).apply()
+        } else {
+            DiagLog.add("SECRETS: no keystore key available; token secret stays in plain preferences")
+            sp.edit().putString(KEY_TOKEN_SECRET_PLAIN, v).remove(KEY_TOKEN_SECRET_SEALED).apply()
+        }
+        cachedTokenSecret = v
+    }
 
     /** Adopts another install's identity so existing client logins/library ids keep working (settings import). */
     fun restoreIdentity(serverId: String, tokenSecret: String) {
-        sp.edit().putString("serverId", serverId).putString("tokenSecret", tokenSecret).apply()
+        sp.edit().putString("serverId", serverId).apply()
+        storeTokenSecret(tokenSecret)
     }
 
     var serverName: String
@@ -161,6 +193,16 @@ class Prefs(context: Context) {
         get() = sp.getString("lastStartProblem", null) ?: ""
         set(v) = sp.edit().putString("lastStartProblem", v).apply()
 
+    /** Folders the server started without (Android dropped their access). Kept in the list, skipped by the scan. */
+    var unavailableFolders: Set<String>
+        @Synchronized get() = sp.getStringSet("unavailableFolders", null)?.toSet() ?: emptySet()
+        @Synchronized set(v) = sp.edit().putStringSet("unavailableFolders", v).apply()
+
+    /** Why the last start was allowed but degraded, shown next to the running server. Empty when fine. */
+    var lastStartWarning: String
+        get() = sp.getString("lastStartWarning", null) ?: ""
+        set(v) = sp.edit().putString("lastStartWarning", v).apply()
+
     var autoStart: Boolean
         get() = sp.getBoolean("autoStart", false)
         set(v) = sp.edit().putBoolean("autoStart", v).apply()
@@ -193,5 +235,11 @@ class Prefs(context: Context) {
 
         /** Sealed password, see [SecretBox]. */
         private const val KEY_PASSWORD_SEALED = "password.sealed"
+
+        /** Plaintext token secret, as written by versions before it was sealed. Sealed on first use. */
+        private const val KEY_TOKEN_SECRET_PLAIN = "tokenSecret"
+
+        /** Sealed token secret, see [SecretBox]. */
+        private const val KEY_TOKEN_SECRET_SEALED = "tokenSecret.sealed"
     }
 }

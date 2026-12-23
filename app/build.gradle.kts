@@ -3,10 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val envKeystore: String? = System.getenv("KEYSTORE_FILE")
-// Stable key committed to the repo so every CI build is signed identically and installs as an update.
-// It is NOT secret. To use a private key instead, set the KEYSTORE_* secrets (see README).
-val sideloadKeystore = rootProject.file("signing/pocketmedia-sideload.jks")
+// No signing key lives in this repository. CI signs the release APK with signing/sign-release.sh,
+// using the UPLOAD_KEYSTORE_* and LEGACY_KEYSTORE_* secrets (see README, "Signing").
+// A release build here is therefore unsigned: it compiles and runs the tests, but does not install.
 
 android {
     namespace = "app.pocketmedia"
@@ -20,24 +19,6 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
     }
 
-    signingConfigs {
-        if (!envKeystore.isNullOrEmpty()) {
-            create("release") {
-                storeFile = file(requireNotNull(envKeystore))
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            }
-        } else if (sideloadKeystore.exists()) {
-            create("release") {
-                storeFile = sideloadKeystore
-                storePassword = "pocketmedia"
-                keyAlias = "pocketmedia"
-                keyPassword = "pocketmedia"
-            }
-        }
-    }
-
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -47,8 +28,8 @@ android {
             // Shrinking is off: the APK is small already and it avoids untested R8 surprises.
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Falls back to the debug key so an unsigned fork still produces an installable APK.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Signed by CI only (signing/sign-release.sh). Deliberately no fallback: an APK signed
+            // with a different key cannot install over an existing PocketMedia install.
         }
     }
 

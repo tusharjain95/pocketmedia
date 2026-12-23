@@ -1,0 +1,22 @@
+PocketMedia signing keys
+========================
+
+upload key (current signer, APK Signature Scheme v3)
+  subject    CN=PocketMedia, O=PocketMedia, C=IN
+  alias      upload
+  SHA-256    DB:92:C8:84:75:CC:77:56:9E:75:BC:3A:91:85:54:1B:2F:9A:56:84:79:B9:2A:90:D0:C0:0F:C9:15:DE:43:BE
+  key        RSA 4096, valid to 2056-12-14
+  where      repository secret UPLOAD_KEYSTORE_BASE64; keep a copy in a password manager
+
+legacy key (signs v1/v2 only, for Android 8.1 and older)
+  subject    CN=PocketMedia, O=PocketMedia
+  alias      pocketmedia
+  SHA-256    F2:70:F4:18:F2:10:C1:D1:11:3C:74:53:54:6C:69:A5:86:F4:97:B0:E6:7B:60:B5:B1:FD:72:CB:6C:E4:3A:EC
+  key        RSA 2048
+  where      repository secret LEGACY_KEYSTORE_BASE64; the private key is public in this
+             repository's history, which is why it no longer signs anything a device on
+             Android 9+ trusts.
+
+signing/lineage.bin is the proof of rotation from the legacy key to the upload key. It is
+public data (certificates and signatures only). Never delete it: every release must carry it,
+or devices already on the upload key stop accepting updates.

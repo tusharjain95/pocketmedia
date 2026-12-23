@@ -76,6 +76,13 @@ class PreflightTest {
     }
 
     @Test
+    fun aLostFolderIsAWarningNotABlocker() {
+        val issues = Preflight.check(FakeEnv(), 8096, listOf(safFolder))
+        assertTrue("one unavailable folder must not keep the server off", !issues[0].blocking)
+        assertEquals(listOf(safFolder.uri), issues[0].folderUris)
+    }
+
+    @Test
     fun aLockedPasswordBlocksTheStart() {
         val issues = Preflight.check(FakeEnv(locked = true), 8096, emptyList())
         assertEquals(listOf(Preflight.Code.PASSWORD_LOCKED), issues.map { it.code })

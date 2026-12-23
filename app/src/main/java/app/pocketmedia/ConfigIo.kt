@@ -64,8 +64,13 @@ object ConfigIo {
         val passwordInFileIgnored: Boolean = false,
     )
 
-    /** Throws IllegalArgumentException with a readable message if the file isn't a PocketMedia export. */
-    fun import(ctx: Context, prefs: Prefs, db: MediaDb, text: String): Result {
+    /**
+     * Throws IllegalArgumentException with a readable message if the file isn't a PocketMedia export.
+     *
+     * @param replaceFolders when true the folder list becomes exactly the file's (what a restore means);
+     *   otherwise the file's folders are added to the ones already here (what importing settings means).
+     */
+    fun import(ctx: Context, prefs: Prefs, db: MediaDb, text: String, replaceFolders: Boolean = false): Result {
         val root = parse(text)
 
         var serverApplied = false
@@ -89,7 +94,7 @@ object ConfigIo {
         // Folders: plain paths work anywhere (given All files access). SAF folders (USB, SD card, picker)
         // are permission grants tied to one device, so those must be re-added by hand.
         val granted = ctx.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()
-        val current = prefs.folders.toMutableList()
+        val current = if (replaceFolders) ArrayList<Prefs.Folder>() else prefs.folders.toMutableList()
         var added = 0
         var anyFile = false
         val needAccess = ArrayList<String>()

@@ -55,16 +55,48 @@ The version code is the CI run number, so each release is newer than the last an
 
 ### Signing
 
-Updates only work when every APK is signed with the same key. The repo ships a **non-secret sideload key** (`signing/pocketmedia-sideload.jks`) so this works out of the box. Anyone can read it, so treat these APKs as convenience builds for your own devices.
+The repository holds **no signing key**. CI signs every release APK with two keys that exist only as
+repository secrets (Settings -> Secrets and variables -> Actions):
 
-To sign with a private key instead, add these repository secrets (Settings -> Secrets and variables -> Actions):
+| Secret | What it is |
+| --- | --- |
+| `UPLOAD_KEYSTORE_BASE64` | the upload keystore (`.jks`), base64-encoded |
+| `UPLOAD_KEYSTORE_PASSWORD` | its store password |
+| `UPLOAD_KEY_ALIAS` | its key alias (`upload`) |
+| `UPLOAD_KEY_PASSWORD` | its key password |
+| `LEGACY_KEYSTORE_BASE64` | the old sideload keystore, which still signs v1/v2 for Android 8.1 and older |
+
+`signing/sign-release.sh` does the signing, and it is the only thing that can: `assembleRelease` now
+produces an unsigned APK. The script checks the decoded keystore against `signing/keystore.sha256`,
+refuses to output an APK that is not signed by the upload key in `signing/upload-key-sha256.txt`, and
+refuses one that does not carry the rotation in `signing/lineage.bin`. A truncated secret or a wrong
+file fails the build instead of publishing an APK nobody can install.
+
+Why two keys: Android 9+ can follow a key rotation, so the APK carries the new key plus proof of
+rotation from the old one, and installs over an install made with the old key. Android 8.1 and older
+cannot follow a rotation and only accept an update signed by the key they already have, so the old key
+still signs the v1/v2 signature for them. Nothing needs uninstalling on any Android version.
+
+The old key's private key is public in this repository's history. It no longer signs anything Android
+9+ trusts, and once a device has installed a build signed with the upload key, a malicious APK signed
+with the old key is rejected by that device. It is kept only so Android 8.1 and older keep updating.
+
+**Back up `UPLOAD_KEYSTORE_BASE64` outside GitHub** (password manager, offline copy). If the upload key
+is lost, no future release can install over an existing install: every device would have to uninstall
+and lose the app's data.
+
+Do not delete `signing/lineage.bin`. Every release must carry it; without it a device already on the
+upload key sees a different app and refuses the update.
+
+Verify a release before trusting it:
 
 ```bash
-keytool -genkeypair -v -keystore release.jks -alias pocketmedia -keyalg RSA -keysize 2048 -validity 36500
-base64 -w0 release.jks   # paste as KEYSTORE_BASE64
+apksigner verify --print-certs PocketMedia.apk        # Signer #1 must be the upload key
+apksigner lineage --in PocketMedia.apk --print-certs   # lists the old key, then the upload key
 ```
 
-`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Switching keys later means uninstalling once and reinstalling, because Android rejects updates signed with a different key. Back up the private key.
+If an update is ever refused with "App not installed", do not uninstall yet: use **Back up everything**
+first, then uninstall, install the new APK, and **Restore from backup**.
 
 ### Publish to GitHub
 
@@ -135,7 +167,9 @@ watch history) and the server settings. Media files are not copied; a rescan reb
 5. only then is the staged index swapped in, and the swapped-in file is checked again,
 6. any failure puts the previous index and settings back.
 
-So a backup that is truncated, damaged, or from a newer version leaves the app exactly as it was. A restore that
+So a backup that is truncated, damaged, or from a newer version leaves the app exactly as it was,
+folder list included: a restore replaces the folders with the backup's, and any failure puts the previous
+list back unchanged. A restore that
 succeeds keeps the index it replaced as `media.db.rollback` next to `media.db`. Restore is refused while a library
 scan is running. If the process is killed in the middle of a restore, the settings may already be the restored ones
 while the index is not; running the restore again finishes the job.
@@ -148,6 +182,10 @@ No SQLite schema change was needed for any of this: the backup carries the same 
 The server password is encrypted with an AES-256-GCM key that lives in the Android Keystore and cannot be
 extracted from the device (on Android 5.0/5.1, where the Keystore has no AES key API, it uses an RSA-2048
 Keystore key instead). It is never written to an export or a backup, and never to the diagnostic log.
+
+The login-token secret is sealed the same way, so a copy of the preferences file does not carry it; a settings
+file still does, on purpose, because importing that file on another device is how clients that already signed in
+keep working.
 
 An install that already had a plain password in preferences encrypts it on the first start after the update, so
 it keeps working with no action. If the Keystore key is gone - a phone restored from a backup, the app's data
@@ -167,7 +205,7 @@ and in a notification instead of stopping silently:
 | Free storage under 50 MB | the free and required amount, and to free up space |
 | Port already in use | the port number, and to close the other app or change the port in settings |
 | Storage permission revoked | that "All files access" must be re-granted |
-| SAF folder grant lost | which folder, and to re-add it (USB unplugged, SD card removed) |
+| SAF folder unavailable | which folder, marked unavailable in the list; the server starts anyway and serves the rest (USB unplugged, SD card removed) |
 | Password can't be unlocked | to set a new password in settings |
 
 ## Troubleshooting log

@@ -66,9 +66,13 @@ class Scanner(private val ctx: Context, private val db: MediaDb, private val pre
 
     fun scanAll() {
         val folders = prefs.folders
+        // Folders Android stopped handing back are skipped, not dropped: their index stays as it was,
+        // so plugging the drive back in brings the library back without a full rescan.
+        val unavailable = prefs.unavailableFolders
         val t0 = System.currentTimeMillis()
-        DiagLog.add("SCAN START (${folders.size} folder(s))")
+        DiagLog.add("SCAN START (${folders.size} folder(s), ${folders.count { it.uri in unavailable }} unavailable)")
         folders.forEach {
+            if (it.uri in unavailable) return@forEach
             if (it.uri.startsWith("file:")) scanFiles(it) else scanSaf(it)
         }
         db.deleteLibsNotIn(folders.map { Ids.md5(it.uri) })

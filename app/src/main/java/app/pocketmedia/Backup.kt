@@ -105,10 +105,16 @@ object Backup {
             // Settings are applied first because they are reversible in memory; the index swap is last
             // and is the only step that touches files that matter.
             val settingsBefore = ConfigIo.export(prefs, db, includeWatch = false)
+            // A restore replaces the settings, folders included, so the rollback below has to put the
+            // previous list back exactly - the folder list is what a half-finished restore used to leave dirty.
+            val foldersBefore = prefs.folders
+            val unavailableBefore = prefs.unavailableFolders
             try {
-                ConfigIo.import(ctx, prefs, db, configText)
+                ConfigIo.import(ctx, prefs, db, configText, replaceFolders = true)
             } catch (e: Exception) {
                 restoreSettings(ctx, prefs, db, settingsBefore)
+                prefs.folders = foldersBefore
+                prefs.unavailableFolders = unavailableBefore
                 return Outcome(false, "The settings in the backup could not be applied: ${e.message ?: "unknown error"}")
             }
 
@@ -121,6 +127,8 @@ object Backup {
             )
             if (!result.ok) {
                 restoreSettings(ctx, prefs, db, settingsBefore)
+                prefs.folders = foldersBefore
+                prefs.unavailableFolders = unavailableBefore
                 reopen(db)
                 val why = if (result.previousRestored) "" else " The previous index could not be put back automatically; restore the settings and run a rescan."
                 return Outcome(false, "Restore failed: ${result.reason}.$why Nothing was changed.")
@@ -131,6 +139,8 @@ object Backup {
             } catch (e: Exception) {
                 val back = SafeRestore.rollbackTo(db.rollbackFile(ctx), db.dbFile(ctx))
                 restoreSettings(ctx, prefs, db, settingsBefore)
+                prefs.folders = foldersBefore
+                prefs.unavailableFolders = unavailableBefore
                 reopen(db)
                 return Outcome(
                     false,
@@ -216,7 +226,7 @@ object Backup {
 
     private fun restoreSettings(ctx: Context, prefs: Prefs, db: MediaDb, snapshot: String) {
         try {
-            ConfigIo.import(ctx, prefs, db, snapshot)
+            ConfigIo.import(ctx, prefs, db, snapshot, replaceFolders = true)
         } catch (e: Exception) {
             DiagLog.error("could not restore settings snapshot", e)
         }

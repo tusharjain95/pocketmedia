@@ -185,6 +185,8 @@ class MainActivity : Activity() {
             problem.isNotEmpty() -> "Server stopped\n\n$problem"
             else -> "Server stopped"
         }
+        val warning = app.prefs.lastStartWarning
+        if (running && warning.isNotEmpty()) statusView.text = statusView.text.toString() + "\n\n" + warning
         toggleBtn.text = if (running) "Stop server" else "Start server"
 
         if (running && url != null) {
@@ -202,7 +204,8 @@ class MainActivity : Activity() {
         else "${app.db.count()} media files indexed"
 
         val folders = app.prefs.folders
-        val key = folders.joinToString("|") { it.uri }
+        val unavailable = app.prefs.unavailableFolders
+        val key = folders.joinToString("|") { it.uri + if (it.uri in unavailable) "!" else "" }
         if (key != lastFoldersKey) {
             lastFoldersKey = key
             foldersBox.removeAllViews()
@@ -212,7 +215,7 @@ class MainActivity : Activity() {
             for (f in folders) {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 row.addView(TextView(this).apply {
-                    text = f.name
+                    text = if (f.uri in unavailable) "$f.name (unavailable - plug it back in, re-add it, or remove it)" else f.name
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 row.addView(Button(this).apply {

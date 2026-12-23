@@ -26,7 +26,18 @@ object Preflight {
 
     data class Folder(val uri: String, val name: String)
 
-    data class Issue(val code: Code, val title: String, val message: String)
+    /**
+     * @param blocking false for a problem the server can run around, such as one folder Android no
+     *   longer hands back: the rest of the library keeps serving and that folder is marked unavailable.
+     * @param folderUris the folders this issue is about, for marking them in the app.
+     */
+    data class Issue(
+        val code: Code,
+        val title: String,
+        val message: String,
+        val blocking: Boolean = true,
+        val folderUris: List<String> = emptyList(),
+    )
 
     interface Env {
         fun freeBytes(): Long
@@ -74,10 +85,13 @@ object Preflight {
             issues.add(
                 Issue(
                     Code.SAF_GRANT_LOST,
-                    "Folder access lost",
+                    "Folder unavailable",
                     "Access to " + lost.joinToString(", ") { "\"${it.name}\"" } +
                         " was lost (USB unplugged, SD card removed, or Android reset the permission). " +
-                        "Re-add it with \"Add folder\", or remove it if it's gone for good.",
+                        "The server runs without it and keeps the rest of the library. Plug it back in, or " +
+                        "re-add it with \"Add folder\", or remove it if it's gone for good.",
+                    blocking = false,
+                    folderUris = lost.map { it.uri },
                 )
             )
         }

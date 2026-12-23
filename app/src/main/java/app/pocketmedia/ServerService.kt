@@ -94,12 +94,21 @@ class ServerService : Service() {
             app.prefs.port,
             app.prefs.folders.map { Preflight.Folder(it.uri, it.name) },
         )
-        if (issues.isNotEmpty()) {
-            refuseStart(issues)
+        val blocking = issues.filter { it.blocking }
+        if (blocking.isNotEmpty()) {
+            refuseStart(blocking)
             return
         }
+        // A folder Android no longer hands back is a warning, not a reason to stay off: the rest of the
+        // library keeps serving, and the app marks that folder unavailable until it comes back.
+        app.prefs.unavailableFolders = issues
+            .filter { it.code == Preflight.Code.SAF_GRANT_LOST }
+            .flatMap { it.folderUris }
+            .toSet()
         lastProblem = null
         app.prefs.lastStartProblem = ""
+        app.prefs.lastStartWarning = ""
+        if (issues.isNotEmpty()) warnStart(issues)
         try {
             http = MediaHttpServer(this, app.prefs, app.db).also { it.startServer() }
         } catch (e: IOException) {
@@ -186,6 +195,20 @@ class ServerService : Service() {
         try { stopForeground(true) } catch (e: Exception) { /* ignore */ }
         postProblemNotification(primary, issues)
         stopSelf()
+    }
+
+    /**
+     * Starts anyway, but leaves the reason where the app and the notification shade can show it.
+     */
+    private fun warnStart(issues: List<Preflight.Issue>) {
+        val primary = issues.first()
+        val all = buildString {
+            append(primary.title).append(". ").append(primary.message)
+            issues.drop(1).forEach { append("\n\n").append(it.title).append(". ").append(it.message) }
+        }
+        PocketApp.instance.prefs.lastStartWarning = all
+        issues.forEach { DiagLog.add("START WARNING (${it.code}): ${it.message}") }
+        postProblemNotification(primary, issues)
     }
 
     @Suppress("DEPRECATION")
