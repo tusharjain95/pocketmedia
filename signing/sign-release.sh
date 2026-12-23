@@ -71,9 +71,15 @@ trap 'rm -rf "$work"' EXIT
   --v4-signing-enabled false \
   --out "$work/signed.apk" "$work/aligned.apk"
 
-# Refuse to publish anything that is not signed by the upload key.
-signed_fp="$("$bt/apksigner" verify --print-certs "$work/signed.apk" \
-  | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')"
+# Refuse to publish anything that is not signed by the upload key. Ask apksigner what Android 9+ sees:
+# the label in front of the digest ("Signer #1", "Signer (minSdkVersion=...)") differs between
+# apksigner versions, so match the digest alone and require it to be the only signer.
+certs_new="$("$bt/apksigner" verify --min-sdk-version 28 --print-certs "$work/signed.apk")"
+certs_old="$("$bt/apksigner" verify --min-sdk-version 21 --max-sdk-version 27 --print-certs "$work/signed.apk")"
+echo "--- $bt, Android 9+ sees:"; echo "$certs_new"
+echo "--- Android 8.1 and older see:"; echo "$certs_old"
+signed_fp="$(sed -nE '/[Ss]tamp/d; s/^.*[Ss]igner.*certificate SHA-256 digest: *//p' <<<"$certs_new" \
+  | tr 'A-F' 'a-f' | sort -u)"
 expected_fp="$(tr -d '[:space:]' < "$here/upload-key-sha256.txt")"
 [ "$signed_fp" = "$expected_fp" ] || {
   echo "error: APK is not signed by the upload key (got '$signed_fp', expected '$expected_fp')" >&2
