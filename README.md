@@ -91,7 +91,7 @@ upload key sees a different app and refuses the update.
 Verify a release before trusting it:
 
 ```bash
-apksigner verify --print-certs PocketMedia.apk        # Signer #1 must be the upload key
+apksigner verify --min-sdk-version 28 --print-certs PocketMedia.apk   # must show the upload key (signing/upload-key-sha256.txt)
 apksigner lineage --in PocketMedia.apk --print-certs   # lists the old key, then the upload key
 ```
 
