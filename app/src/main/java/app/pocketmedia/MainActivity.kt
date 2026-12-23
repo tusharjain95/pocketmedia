@@ -215,7 +215,7 @@ class MainActivity : Activity() {
             for (f in folders) {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 row.addView(TextView(this).apply {
-                    text = if (f.uri in unavailable) "$f.name (unavailable - plug it back in, re-add it, or remove it)" else f.name
+                    text = if (f.uri in unavailable) "${f.name} (unavailable - plug it back in, re-add it, or remove it)" else f.name
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 row.addView(Button(this).apply {
@@ -263,6 +263,8 @@ class MainActivity : Activity() {
         if (current.none { it.uri == uri.toString() }) {
             app.prefs.folders = current + Prefs.Folder(uri.toString(), Storage.displayName(this, uri))
         }
+        // Access was just granted again, so let the rescan below pick the folder up without a server restart.
+        app.prefs.unavailableFolders = app.prefs.unavailableFolders - uri.toString()
         Library.rescan()
         refresh()
     }
